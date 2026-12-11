@@ -99,7 +99,10 @@ export function build_outline(params) {
 // Tiny sides (round slit ends) and near-straight or hairpin corners stay as they are.
 // The radius shrinks where the material is thin: a convex corner keeps at least
 // min_solid of solid along its bisector, a reflex corner keeps at least min_void of void.
-// allow(P, convex): false keeps the corner sharp.
+// allow(P, convex, dir): false keeps the corner sharp. dir: unit bisector into the wedge
+// that the arc fills (solid side for convex, void side for reflex corners).
+// Strips of constant width (ribs, walls between parallel lanes): a convex corner and the
+// reflex corner opposite it get concentric arcs (r and r - width), so the strip keeps its width.
 // Phase 1: arc radius for each corner (0 = keep sharp).
 // radii.convex[i]: true for a convex corner.
 function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
@@ -117,9 +120,11 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const y0 = Math.floor(Math.min(p[1], q[1]) / cs), y1 = Math.floor(Math.max(p[1], q[1]) / cs);
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = x + ',' + y; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(j); }
   }
-  // distance from P along (dx, dy) to the first polygon side (not the two sides at P), max L
+  // distance from P along (dx, dy) to the first polygon side (not the two sides at P), max L.
+  // hit.v: index of the polygon vertex that the ray hits (or -1).
+  const hit = { v: -1 };
   const ray = (P, dx, dy, L, i) => {
-    const seen = new Set(); let best = L;
+    const seen = new Set(); let best = L; hit.v = -1;
     const x0 = Math.floor(Math.min(P[0], P[0] + dx * L) / cs), x1 = Math.floor(Math.max(P[0], P[0] + dx * L) / cs);
     const y0 = Math.floor(Math.min(P[1], P[1] + dy * L) / cs), y1 = Math.floor(Math.max(P[1], P[1] + dy * L) / cs);
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const j of grid.get(x + ',' + y) || []) {
@@ -131,10 +136,16 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
       const wx = p[0] - P[0], wy = p[1] - P[1];
       const t = (wx * ey - wy * ex) / det, u = (wx * dy - wy * dx) / det;
       // small tolerance: the bisector often passes exactly through a vertex
-      if (t > 1e-9 && t < best && u >= -1e-6 && u <= 1 + 1e-6) best = t;
+      if (t > 1e-9 && t < best && u >= -1e-6 && u <= 1 + 1e-6) {
+        best = t;
+        const L2 = Math.hypot(ex, ey);
+        hit.v = u * L2 < 1e-3 ? j : (1 - u) * L2 < 1e-3 ? (j + 1) % n : -1;
+      }
     }
     return best;
   };
+  const full = new Float64Array(n); // radius before the thin-material limit
+  const pair = new Int32Array(n).fill(-1); // convex corner -> reflex corner opposite it on a strip
   const min_turn = Math.PI / 18, max_turn = (Math.PI * 17) / 18; // 10 .. 170 degrees
   for (let i = 0; i < n; i++) {
     const c = corner(poly, i);
@@ -143,7 +154,8 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const cross = -ux * vy + uy * vx; // (P - A) x (B - P)
     const convex = ccw ? cross > 0 : cross < 0;
     radii.convex[i] = convex ? 1 : 0;
-    if (!allow(P, convex)) continue;
+    // bisector into the wedge that the arc fills
+    if (!allow(P, convex, [bx2, by2])) continue;
     const k_depth = 1 / Math.sin(ang / 2) - 1; // depth of the arc on the bisector per unit radius
     let t = Math.min(r * Math.tan(turn / 2), 0.45 * Math.min(la, lb));
     let rr = t / Math.tan(turn / 2);
@@ -151,8 +163,25 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     // needs more: the slicer offset pushes its inner corner in by (w/2)/sin(ang/2).
     const keep = convex ? min_solid * Math.max(1, (1 + 1 / Math.max(0.2, Math.sin(ang / 2))) / (1 + 2 / Math.sqrt(3))) : min_void;
     const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
+    if (convex && hit.v >= 0) { pair[i] = hit.v; full[i] = rr; }
     if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
     if (t >= 0.02) radii[i] = rr;
+  }
+  // concentric arcs on strips: the convex corner gets radius R, the reflex corner opposite it R - w
+  // (w = strip width). Only if the reflex corner may take R - w (its own limit from above).
+  for (let i = 0; i < n; i++) {
+    const j = pair[i];
+    if (j < 0 || radii.convex[j] || !(radii[j] > 0)) continue;
+    const a = corner(poly, i), b = corner(poly, j);
+    if (!a || !b) continue;
+    // the sides at j must be parallel to the sides at i, same direction
+    const par = (p, q) => p[0] * q[0] + p[1] * q[1] > 0.9999;
+    const ok = (par([a.ux, a.uy], [b.ux, b.uy]) && par([a.vx, a.vy], [b.vx, b.vy])) || (par([a.ux, a.uy], [b.vx, b.vy]) && par([a.vx, a.vy], [b.ux, b.uy]));
+    if (!ok) continue;
+    const w = Math.hypot(b.P[0] - a.P[0], b.P[1] - a.P[1]) * Math.sin(a.ang / 2);
+    const R = Math.min(full[i], radii[j] + w);
+    if (R - w < 0.02 || R <= radii[i]) continue;
+    radii[i] = R; radii[j] = R - w;
   }
   return radii;
 }
@@ -193,12 +222,6 @@ function fillet_apply(poly, radii, segs) {
   return out;
 }
 
-// log (optional): gets {p, r} for each rounded convex corner (the floor uses the same radius).
-function fillet_poly(poly, r, allow, min_solid, min_void, log = null) {
-  const radii = fillet_radii(poly, r, allow, min_solid, min_void);
-  if (log) radii.forEach((rr, i) => { if (rr > 0 && radii.convex[i]) log.push({ p: poly[i], r: rr }); });
-  return fillet_apply(poly, radii);
-}
 
 // ---------- main ----------
 // Wall kinds:
@@ -466,8 +489,9 @@ export function build_loop(params, opts = {}) {
 
   // ordered polygon
   let poly = [];
-  const corner_r = []; // rounded convex corners: the floor gets the same radius
+  const corner_r = []; // rounded corners at the outline: the floor gets the same rounding
   let allow = null; // fillet rule (null: no fillets)
+  let floor_log = null; // (poly, radii) -> entries for corner_r
   if (t1.n >= 1) {
     const first = [...t1.loop_of.keys()][0] * 2;
     let k = first, guard = 0;
@@ -491,36 +515,54 @@ export function build_loop(params, opts = {}) {
     } while (k !== first);
     // round the corners (smoother nozzle path)
     if (opts.fillet > 0) {
-      // a reflex corner bulges outward: keep it sharp near the outline (else it leaves the floor)
       const outline = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => [verts[e.a], verts[e.b]]);
       const near_outline = (P) => outline.some(([A, B]) => {
         const dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
         const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2));
         return Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy) < opts.fillet + gap;
       });
+      // point on the floor (in a cell, solid or hollow): crossing count over the outline
+      const on_floor = (Q) => {
+        let inside = false;
+        for (const [A, B] of outline) if ((A[1] > Q[1]) !== (B[1] > Q[1]) && Q[0] < A[0] + ((Q[1] - A[1]) * (B[0] - A[0])) / (B[1] - A[1])) inside = !inside;
+        return inside;
+      };
       // outline vertices: convex if only one cell touches them (an outer corner of the organizer)
       const touch = new Map();
       for (const e of g.edges) for (const v of [e.a, e.b]) { if (!touch.has(v)) touch.set(v, new Set()); for (const f of [e.left, e.right]) if (f >= 0) touch.get(v).add(f); }
-      const outline_vid = [];
-      for (const e of edges) if (e.left < 0 || e.right < 0) outline_vid.push(e.a, e.b);
-      const corner_ok = (P) => {
-        // the loop corner next to an outline vertex (about 0.1 mm away)
-        for (const v of new Set(outline_vid)) if (Math.hypot(verts[v][0] - P[0], verts[v][1] - P[1]) < 0.3) return touch.get(v).size === 1;
-        return null;
-      };
+      const outline_vid = [...new Set(edges.filter((e) => e.left < 0 || e.right < 0).flatMap((e) => [e.a, e.b]))];
+      // the outline vertex next to a loop corner (about 0.1 mm away), or -1
+      const outline_vertex = (P) => { for (const v of outline_vid) if (Math.hypot(verts[v][0] - P[0], verts[v][1] - P[1]) < 0.3) return v; return -1; };
       // convex: round inside the organizer and at its outer corners, keep slit mouths and rib ends
       // at the outline sharp (else the outer wall gets a notch and the floor shows in it).
-      // reflex: keep sharp near the outline (it would bulge outside the floor).
-      allow = (P, convex) => {
-        if (!convex) return !near_outline(P);
-        const c = corner_ok(P);
-        return c === null ? !near_outline(P) : c;
+      // reflex: the arc adds material on the void side. Over the floor (slit, hollow cell) it is
+      // free. Outside the floor only at a valley of the outline: the floor gets the same rounding.
+      allow = (P, convex, dir) => {
+        if (convex) {
+          const v = outline_vertex(P);
+          return v < 0 ? !near_outline(P) : touch.get(v).size === 1;
+        }
+        if (on_floor([P[0] + dir[0] * 0.2, P[1] + dir[1] * 0.2])) return true;
+        return outline_vertex(P) >= 0;
+      };
+      // corners at the outline for the floor: convex keep r, reflex get r - gap/2
+      // (the outer lane is gap/2 inside the outline; concentric arcs)
+      floor_log = (pl, radii) => {
+        const out = [];
+        radii.forEach((r, i) => {
+          if (!(r > 0) || outline_vertex(pl[i]) < 0) return;
+          const fr = radii.convex[i] ? r : r - gap / 2;
+          if (fr > 0.02) out.push({ p: pl[i], r: fr, convex: !!radii.convex[i] });
+        });
+        return out;
       };
     }
     if (!opts.raw) {
       poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7; });
       if (allow) {
-        poly = fillet_poly(poly, opts.fillet, allow, neck, gap, corner_r);
+        const radii = fillet_radii(poly, opts.fillet, allow, neck, gap);
+        corner_r.push(...floor_log(poly, radii));
+        poly = fillet_apply(poly, radii);
         // drop points closer than 1 µm to the previous one (arc joints)
         poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-3; });
       }
@@ -530,7 +572,7 @@ export function build_loop(params, opts = {}) {
   // outline of all cells (for the base plate): boundary edges
   const boundary = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => (e.left >= 0 ? [e.a, e.b] : [e.b, e.a]));
 
-  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs, corner_r, allow, neck, gap };
+  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs, corner_r, allow, floor_log, neck, gap };
 }
 
 // Tapered walls: a loop for the base layer and a loop for the top layer.
@@ -564,8 +606,9 @@ export function build_loop_taper(params, opts, top) {
     for (let i = 0; i < A.length; i++) {
       rr[i] = Math.min(ra[i], rb[i]);
       if (rr[i] > 0) segs[i] = Math.max(arc_segs(corner(A, i).turn), arc_segs(corner(B, i).turn));
-      if (rr[i] > 0 && ra.convex[i]) res.corner_r.push({ p: A[i], r: rr[i] });
     }
+    rr.convex = ra.convex;
+    res.corner_r = a.floor_log(A, rr);
     [A, B] = pair_filter(fillet_apply(A, rr, segs), fillet_apply(B, rr, segs), 1e-3);
   }
   res.poly = A;

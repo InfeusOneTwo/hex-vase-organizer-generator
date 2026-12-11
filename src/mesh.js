@@ -17,20 +17,20 @@ export function chain_rings(boundary) {
   return rings;
 }
 
-// Round the convex corners of the floor's outer ring like the wall corners above them.
-// corners: [{p, r}] from build_loop (corner_r). A wall corner lies within ~0.1 mm of its
-// outline corner; the same radius keeps the floor arc about gap/2 outside the wall arc.
+// Round the corners of a floor ring (outer ring or hole) like the wall corners above them.
+// The ring has the floor on its left side (outer ring CCW, holes CW).
+// corners: [{p, r, convex}] from build_loop (corner_r): floor radius per corner, convex for
+// the floor. A wall corner lies within ~0.1 mm of its outline corner.
 export function round_ring(pts, corners) {
   if (!corners || !corners.length) return pts;
   const n = pts.length, out = [];
-  let a2 = 0;
-  for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; a2 += p[0] * q[1] - q[0] * p[1]; }
   for (let i = 0; i < n; i++) {
     const P = pts[i], A = pts[(i + n - 1) % n], B = pts[(i + 1) % n];
     const ax = A[0] - P[0], ay = A[1] - P[1], bx = B[0] - P[0], by = B[1] - P[1];
     const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
     const cross = -ax * by + ay * bx;
-    const c = (a2 > 0 ? cross > 0 : cross < 0) ? corners.find((q) => Math.hypot(q.p[0] - P[0], q.p[1] - P[1]) < 0.5) : null;
+    const convex = cross > 0; // left turn: convex for the floor
+    const c = corners.find((q) => (q.convex ?? true) === convex && Math.hypot(q.p[0] - P[0], q.p[1] - P[1]) < 0.5);
     if (!c || la < 1e-9 || lb < 1e-9) { out.push(P); continue; }
     const ux = ax / la, uy = ay / la, vx = bx / lb, vy = by / lb;
     const ang = Math.acos(Math.max(-1, Math.min(1, ux * vx + uy * vy))), turn = Math.PI - ang;
@@ -68,7 +68,7 @@ export function build_mesh(res, opts) {
   const fl = opts.floor ?? res;
   const rings = chain_rings(fl.boundary).map((r) => r.map((v) => fl.verts[v]));
   const outer = rings.filter((r) => signed_area(r) > 0).map((r) => round_ring(r, res.corner_r));
-  const holes = rings.filter((r) => signed_area(r) < 0);
+  const holes = rings.filter((r) => signed_area(r) < 0).map((r) => round_ring(r, res.corner_r));
   if (outer.length !== 1) throw new Error('Outline must be one piece');
   const loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
   if (signed_area(loop) < 0) { loop.reverse(); loop_top.reverse(); }
