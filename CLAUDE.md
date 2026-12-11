@@ -41,10 +41,10 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
 5. **Manifold mesh.** earcut gets a tiny jitter (1e-5 mm) on input points: hole bridges through
    collinear points break it. Zero-area triangles that no neighbour uses are dropped.
 6. Merged groups must be connected. A group must not enclose a cell (wall island → error).
+   Cells that touch only at a corner cannot happen in a hex grid.
 7. Hollow cells never touch each other, are never in a group and need at least 2 neighbours.
    Rib width must be wider than the line width (same rule as the neck). Free rib ends are flat, not round:
    the region beyond them is void, not a neck.
-   Cells that touch only at a corner cannot happen in a hex grid.
 
 ## Checks before a commit
 
