@@ -646,7 +646,7 @@ function print_geo(THREE) {
     const walls = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.01, S.height - S.base), bevelEnabled: false, curveSegments: 1 });
     walls.translate(0, 0, S.base);
     const rings = chain_rings(FL.boundary).map((r) => r.map((v) => FL.verts[v]));
-    const outer = rings.find((r) => poly_area(r) > 0);
+    const outer = round_ring(rings.find((r) => poly_area(r) > 0), R.corner_r);
     const fs = new THREE.Shape(outer.map(([x, y]) => new THREE.Vector2(x, y)));
     for (const h of rings.filter((r) => poly_area(r) < 0)) fs.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
     const floor = new THREE.ExtrudeGeometry(fs, { depth: Math.max(0.01, S.base), bevelEnabled: false, curveSegments: 1 });

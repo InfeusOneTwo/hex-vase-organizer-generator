@@ -55,7 +55,10 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    The radius shrinks where material is thin: along the corner bisector a convex corner keeps
    at least `neck` of solid, a reflex corner at least `gap` of void (ray cast with a small tolerance:
    the bisector often passes exactly through a vertex). Reflex corners near the outline stay sharp
-   (they would bulge outside the floor). Stress-tested for radii 1–5 mm.
+   (they would bulge outside the floor). At the outline only the outer corners of the organizer
+   are rounded; slit mouths and rib ends there stay sharp (else the outer wall gets a notch).
+   The floor's outer ring is rounded with the same radius per corner (`corner_r` → `round_ring`),
+   so the floor never shows beside the wall (only the gap/2 rim). Stress-tested for radii 1–5 mm.
 
 ## Checks before a commit
 
