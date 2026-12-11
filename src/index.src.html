@@ -336,7 +336,8 @@ function fill_inputs() {
 // ---------- 2D view ----------
 const svg = document.getElementById('svg');
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
-const hue = (g) => (g * 137.5) % 360;
+// group tint: golden-angle hues, but skip 30..85 deg (yellow, the selection colour)
+const hue = (g) => { const t = (g * 137.5) % 304; return t < 30 ? t : t + 56; };
 function draw2d() {
   const pts = [];
   for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) pts.push(...corners(r, c));
