@@ -23,6 +23,11 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
 - A spanning tree joins the loops: for one edge of the tree, at one vertex, the slit ends
   (U-turn) and the neighbour lanes join (bridge). One switch per vertex.
 - Result must be exactly one closed, simple loop. The loop is extruded; a full floor is added below.
+- Light walls (`pick_hollow`): every third cell (one class of the 3-colouring) is hollow.
+  A hollow cell has no lanes: it is outside the loop but keeps its floor (`build_outline` of all cells).
+  Its walls to solid cells print as one line. Its walls to the outside are ribs: a thin solid strip
+  (width `rib` = neck) inside the hollow cell. A rib chain is attached at one end; the free end stops
+  one slit (`gap`) before the next wall, so the hollow cell connects to the outside like a slit.
 
 ## Rules that must stay true
 
@@ -37,6 +42,9 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    collinear points break it. Zero-area triangles that no neighbour uses are dropped.
 6. Merged groups must be connected. A group must not enclose a cell (wall island → error).
    Cells that touch only at a corner cannot happen in a hex grid.
+7. Hollow cells never touch each other, are never in a group and need at least 2 neighbours.
+   Rib width must be wider than the line width (same rule as the neck). Free rib ends are flat, not round:
+   the region beyond them is void, not a neck.
 
 ## Checks before a commit
 

@@ -30,8 +30,11 @@ export function build_mesh(res, opts) {
   const tri = [];   // vertex index triples
   const add_ring = (pts, z) => { const i0 = pos.length / 3; for (const p of pts) pos.push(p[0], p[1], z); return i0; };
 
-  // outline rings: outer has positive area, holes negative
-  const rings = chain_rings(res.boundary).map((r) => r.map((v) => res.verts[v]));
+  // outline rings: outer has positive area, holes negative.
+  // opts.floor (from build_outline) gives the floor outline when it differs from
+  // the loop cells (hollow cells have a floor but are outside the loop).
+  const fl = opts.floor ?? res;
+  const rings = chain_rings(fl.boundary).map((r) => r.map((v) => fl.verts[v]));
   const outer = rings.filter((r) => signed_area(r) > 0);
   const holes = rings.filter((r) => signed_area(r) < 0);
   if (outer.length !== 1) throw new Error('Outline must be one piece');
