@@ -3,7 +3,7 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { build_loop, self_intersections } from '../src/core.js';
+import { build_loop, self_intersections, pick_hollow, build_outline } from '../src/core.js';
 import { build_mesh, check_manifold } from '../src/mesh.js';
 import { createRequire } from 'module';
 
@@ -56,24 +56,35 @@ const connected = (cells, byk) => {
   return sn.size === cells.length;
 };
 
-const stat = { ok: 0, rejected: 0 }, fails = [];
-for (let it = 0; it < N; it++) {
-  const { cells, byk, pitch, kx, ky, w } = make_case();
-  if (!cells.length) continue;
-  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25 });
+const stat = { ok: 0, rejected: 0, light_ok: 0, hollow_cells: 0 }, fails = [];
+for (let it = 0; it < N * 2; it++) {
+  // even runs: all walls double; odd runs: light walls (hollow cells)
+  const light = it % 2 === 1;
+  const { cells: all, byk, pitch, kx, ky, w } = make_case();
+  if (!all.length) continue;
+  const hollow = light ? pick_hollow(all) : new Set();
+  const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
+  stat.hollow_cells += hollow.size;
+  // hollow cells never touch each other
+  for (const k of hollow) {
+    const [r, c] = k.split(',').map(Number);
+    for (const [a, b] of nb(r, c)) if (hollow.has(a + ',' + b)) fails.push({ it, why: 'hollow cells touch ' + k });
+  }
+  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25 });
   if (res.errors.length) {
     stat.rejected++;
-    if (connected(cells, byk)) fails.push({ it, why: 'rejected but cells connect: ' + res.errors.join(',') });
+    if (connected(all, byk)) fails.push({ it, light, why: 'rejected but cells connect: ' + res.errors.join(',') });
     continue;
   }
   if (self_intersections(res.poly).length) { fails.push({ it, why: 'self-crossing' }); continue; }
   const p = perimeters(res.poly, w);
   if (p !== 1) { fails.push({ it, why: `perimeter splits into ${p}`, w, pitch }); continue; }
   try {
-    const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4 }));
+    const floor = light ? build_outline({ pitch, cells: all, kx, ky }) : undefined;
+    const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4, floor }));
     if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
   } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
-  stat.ok++;
+  light ? stat.light_ok++ : stat.ok++;
 }
 
 // regression: two cells of one group touch a third cell (degree-2 vertex)
@@ -82,6 +93,21 @@ for (let it = 0; it < N; it++) {
   for (let r = 0; r < 4; r++) for (let c = 0; c < 5; c++) if (!(r % 2 && c === 4)) cells.push({ r, c, group: ['0,0', '0,1', '1,0'].includes(r + ',' + c) ? 1 : null });
   const res = build_loop({ pitch: 31.75, cells }, { gap: 0.127, neck: 0.7 });
   if (res.errors.length || perimeters(res.poly, 0.45) !== 1) fails.push({ it: 'regression degree-2', why: 'failed' });
+}
+
+// light walls on large full grids (many hollow cells), several line widths and stretch
+for (const [rows, cols, w, kx, ky] of [[1, 3, 0.45, 1, 1], [2, 4, 0.45, 1, 1], [2, 4, 1.0, 1, 0.9], [4, 5, 0.45, 1, 1], [3, 3, 0.8, 1, 1], [10, 12, 0.45, 1, 1], [8, 8, 1.0, 1, 1], [12, 6, 0.6, 1, 0.8], [6, 15, 0.8, 1, 1.25]]) {
+  const all = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) all.push({ r, c, group: null });
+  const hollow = pick_hollow(all);
+  const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
+  const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25 });
+  const tag = `light ${rows}x${cols} w=${w}`;
+  if (res.errors.length) { fails.push({ it: tag, why: res.errors.join(',') }); continue; }
+  if (perimeters(res.poly, w) !== 1) fails.push({ it: tag, why: 'perimeter splits' });
+  const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4, floor: build_outline({ pitch: 30, cells: all, kx, ky }) }));
+  if (ch.bad_edges || ch.volume <= 0) fails.push({ it: tag, why: 'mesh not manifold' });
+  stat['big_' + rows + 'x' + cols] = hollow.size;
 }
 
 console.log(stat);
