@@ -38,7 +38,20 @@ Tests (Node.js 18+): `npm install`, then `npm test`. The stress test builds 3000
 
 Libraries (loaded from jsDelivr): three.js, earcut, clipper-lib.
 
+### GitHub Actions
+
+- **Tests** – every pull request runs `npm test` and checks that `index.html` is built from `src/`.
+- **PR preview** – every pull request is published to `https://infeusonetwo.github.io/hex-vase-organizer-generator/pr-preview/pr-N/`; a bot comment in the PR has the link. The preview is removed when the PR closes.
+- **Deploy site** – every push to `main` publishes the app to the `gh-pages` branch. GitHub Pages serves the `gh-pages` branch.
+
 ## Credits
+
+Remix of [Cable Organizer Vase Mode](https://www.printables.com/model/290791-cable-organizer-vase-mode) by E ([@E_194722](https://www.printables.com/@E_194722)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The original is one fixed STL; this project is a generator for the same kind of vase-mode organizer in any size and layout, with a new wall layout (every third cell hollow, ribs at the edge).
 
 Idea, requirements, design decisions and print tests: the repository owner.
 Code written with the help of Claude (Anthropic).
+
+## License
+
+- Code: MIT (see `LICENSE`).
+- The organizer design is a remix of a CC BY 4.0 model (see Credits). If you share models made with the generator, please credit the original author too.
