@@ -3,14 +3,17 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { build_loop, self_intersections, pick_hollow, pick_no_uturns, build_outline } from '../src/core.js';
-import { build_mesh, check_manifold } from '../src/mesh.js';
+import { build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
+import { build_mesh, check_manifold, chain_rings } from '../src/mesh.js';
 import { createRequire } from 'module';
 
 const C = createRequire(import.meta.url)('clipper-lib');
 const N = Number(process.env.CASES || 2000);
-let seed = 7;
+let seed = Number(process.env.SEED || 7);
 const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+// own generator for taper angles: the case sequence stays the same
+let seed2 = 99;
+const rnd2 = () => (seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) / 4294967296;
 const nb = (r, c) => (r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]])
   .map(([a, b]) => [r + a, c + b]).concat([[r, c - 1], [r, c + 1]]);
 
@@ -80,10 +83,40 @@ for (let it = 0; it < N * 3; it++) {
   }
   if (self_intersections(res.poly).length) { fails.push({ it, why: 'self-crossing' }); continue; }
   const p = perimeters(res.poly, w);
-  if (p !== 1) { fails.push({ it, why: `perimeter splits into ${p}`, w, pitch }); continue; }
+  if (p !== 1) { fails.push({ it, why: `perimeter splits into ${p}`, w, pitch }); if (process.env.DUMP) (await import("fs")).writeFileSync(process.env.DUMP, JSON.stringify({ pitch, kx, ky, w, fillet, cells })); continue; }
+  // every fourth case: tapered walls (random angle per side, -10..+25 degrees, random height)
+  const outline = build_outline({ pitch, cells: all, kx, ky });
+  let mres = res, hz = 20;
+  if (it % 4 === 3) {
+    const ring = chain_rings(outline.boundary).map((r) => r.map((v) => outline.verts[v]))[0];
+    const xs = ring.map((q) => q[0]), ys = ring.map((q) => q[1]);
+    const a = () => -10 + rnd2() * 35;
+    const tp = make_taper([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], { front: a(), back: a(), left: a(), right: a() });
+    hz = 20 + rnd2() * 130;
+    const dz = hz - 0.4, [sx, sy] = tp.scale_at(dz), c = tp.xf([0, 0], dz);
+    // the UI blocks tops smaller than half the base
+    const tr = Math.min(sx, sy) < 0.5 ? { errors: ['shrink'] } : build_loop_taper({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet }, { sx, sy, c });
+    if (tr.errors.length) {
+      // the top cells can be too small for the neck (strong inward taper): the UI shows this error
+      if (!tr.errors.every((e) => e === 'too_small' || e === 'shrink')) fails.push({ it, why: 'taper: ' + tr.errors.join(',') });
+      stat.taper_small = (stat.taper_small || 0) + 1;
+    } else {
+      // layers between base and top: straight lines from point i at the base to point i at the top
+      let bad = null;
+      for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+        const L = tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]);
+        if (self_intersections(L).length) { bad = `layer ${f} crosses`; break; }
+        const pt = perimeters(L, w);
+        if (pt !== 1) { bad = `layer ${f} perimeter splits into ${pt}`; break; }
+      }
+      if (bad) { fails.push({ it, why: 'taper: ' + bad, sx, sy }); if (process.env.DUMP_T) (await import('fs')).writeFileSync(process.env.DUMP_T + it + '.json', JSON.stringify({ pitch, kx, ky, w, fillet, cells, sx, sy, c })); continue; }
+      mres = tr;
+      stat.taper = (stat.taper || 0) + 1;
+    }
+  }
   try {
-    const floor = light ? build_outline({ pitch, cells: all, kx, ky }) : undefined;
-    const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4, floor }));
+    const floor = light ? outline : undefined;
+    const ch = check_manifold(build_mesh(mres, { height: hz, base: 0.4, floor }));
     if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
   } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
   if (mode === 2) stat.nou_uturns += res.uturns;

@@ -59,6 +59,17 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    are rounded; slit mouths and rib ends there stay sharp (else the outer wall gets a notch).
    The floor's outer ring is rounded with the same radius per corner (`corner_r` → `round_ring`),
    so the floor never shows beside the wall (only the gap/2 rim). Stress-tested for radii 1–5 mm.
+   A convex corner with a sharp angle (< 120°) keeps more solid: `neck · (1 + 1/sin(a/2)) / (1 + 2/√3)`.
+9. **Narrow notches.** A slit that ends in front of two single walls (outside or hollow cell beyond)
+   gets the same factor on its neck: the slicer offset pushes a notch of angle a in by (w/2)/sin(a/2).
+   At 120° (regular cells) nothing changes; stretched cells need it.
+10. **Tapered walls** (`make_taper`, `build_loop_taper`). The top layer = base layer scaled by
+   (sx, sy) and moved by c (each side of the bounding box moves by dz·tan(angle)). It is built as its
+   own stretched grid (kx·sx, ky·sy), so slit width and neck stay true at the top. Both loops have the
+   same points in the same order (shared fillet radii = min of both, shared arc segment counts);
+   the mesh joins point i of the base with point i of the top. The floor stays vertical.
+   UI: error if top < 50 % of base, if the max wall slope > 25°, or if the slicer simulation splits
+   the middle or top layer; warning above 15°. Corners slope more than the sides.
 
 ## Checks before a commit
 

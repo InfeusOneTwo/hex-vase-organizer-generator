@@ -54,7 +54,8 @@ const signed_area = (pts) => {
   return s / 2;
 };
 
-// res: output of build_loop; opts: height, base (mm)
+// res: output of build_loop (or build_loop_taper: res.poly_top is the loop at the top)
+// opts: height, base (mm), floor (outline)
 export function build_mesh(res, opts) {
   const { height, base } = opts;
   const pos = [];   // flat xyz
@@ -69,13 +70,13 @@ export function build_mesh(res, opts) {
   const outer = rings.filter((r) => signed_area(r) > 0).map((r) => round_ring(r, res.corner_r));
   const holes = rings.filter((r) => signed_area(r) < 0);
   if (outer.length !== 1) throw new Error('Outline must be one piece');
-  const loop = res.poly.slice();
-  if (signed_area(loop) < 0) loop.reverse();
+  const loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
+  if (signed_area(loop) < 0) { loop.reverse(); loop_top.reverse(); }
 
-  // vertex rings
+  // vertex rings (tapered walls: the loop at the top differs from the loop at the base)
   const o0 = add_ring(outer[0], 0), o1 = add_ring(outer[0], base);
   const h0 = holes.map((h) => add_ring(h, 0)), h1 = holes.map((h) => add_ring(h, base));
-  const l0 = add_ring(loop, base), l1 = add_ring(loop, height);
+  const l0 = add_ring(loop, base), l1 = add_ring(loop_top, height);
 
   // side walls between two rings with the same point order; outward for CCW ring
   const wall = (lo, hi, n) => {
@@ -115,7 +116,7 @@ export function build_mesh(res, opts) {
   // base top z=base: outline minus loop interior (loop and outline holes are holes), normal up
   cap([[o1, outer[0]], [l0, loop], ...holes.map((h, k) => [h1[k], h])], true);
   // top z=height: loop, normal up
-  cap([[l1, loop]], true);
+  cap([[l1, loop_top]], true);
 
   // drop zero-area triangles that no neighbour uses (earcut slivers between collinear points)
   const used = new Set();
