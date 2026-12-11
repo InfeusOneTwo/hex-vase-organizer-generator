@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hex-Organizer für Vase-Modus</title>
+<meta name="claude:search" content="Generator für sechseckige Schreibtisch-Organizer, die im Vase-Modus (Spiral Vase) gedruckt werden. Man stellt Raster, Zellgröße, Höhe und Linienbreite ein, klickt Waben zum Verbinden oder Entfernen an und lädt eine STL-Datei herunter. Die Seite zeigt den Druckpfad in 2D, prüft die Kontur wie ein Slicer und zeigt eine drehbare 3D-Vorschau. Auch: Honeycomb Organizer, Wabenbox, parametrischer STL-Generator.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: precise workshop tool, calm, numbers first.
+   IDEA: a slicer preview of the build plate: cells you click, the nozzle path drawn at real width.
+   PICTURE: the large 2D honeycomb editor with the orange print path, then a 3D part on a plate.
+   COLOUR and TYPE: white, ink #101418, yellow slab #ffd84a for the one status figure, filament orange for the path; Manrope.
+   LAYOUT: editor left (big), parameters and checks right; 3D band below; stacks under 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#e9edf1);--mute:light-dark(#5b6670,#97a3ae);--line:light-dark(#dfe3e7,#2a3138);--panel:light-dark(#f5f7f9,#161c22);--cell:light-dark(#eef1f4,#1d242b);--sel:#ffd84a;--fil:#e8742c;--bad:light-dark(#c62828,#ff6b6b);--ok:light-dark(#0b7a43,#4cd38a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip}
+h1,h2{line-height:1.1;margin:0;text-wrap:balance}
+button,select,input{font:inherit;color:inherit}
+button{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;font-weight:600;font-size:15px}
+button:hover{border-color:var(--ink)}button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--fil);outline-offset:2px}
+.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;padding:22px max(3vw,16px) 14px;border-bottom:1px solid var(--line)}
+.top h1{font-size:clamp(24px,3vw,34px);font-weight:800}
+.top p{margin:4px 0 0;color:var(--mute);font-size:15px;max-width:70ch}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:38px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.prefs{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.lang{display:inline-flex;align-items:center;gap:6px;min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 4px 0 10px;cursor:pointer;color:var(--mute)}
+.lang:hover{border-color:var(--ink)}.lang:focus-within{outline:2px solid var(--fil);outline-offset:2px}
+.lang select{border:0;background:transparent;color:var(--ink);min-height:38px;padding:0 4px;cursor:pointer;outline:none}
+</style>
+<header class="top">
+  <div>
+    <h1 data-i="title">Hex-Organizer für Vase-Modus</h1>
+    <p data-i="lead">Waben anklicken, verbinden oder entfernen. Die Seite baut eine einzige Kontur, die der Slicer im Spiral-Vase-Modus druckt.</p>
+  </div>
+  <div class="prefs">
+    <div class="seg" id="units"><button data-u="mm" aria-pressed="true">mm</button><button data-u="in" aria-pressed="false">inch</button></div>
+    <label class="lang" title="Sprache · Language · Мова · Язык"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M2.8 12h18.4M12 2.8c2.6 2.6 3.9 5.6 3.9 9.2s-1.3 6.6-3.9 9.2M12 2.8C9.4 5.4 8.1 8.4 8.1 12s1.3 6.6 3.9 9.2"/></svg><select id="lang" aria-label="Sprache · Language · Мова · Язык"><option value="de">Deutsch</option><option value="en">English</option><option value="uk">Українська</option><option value="ru">Русский</option></select></label>
+  </div>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:0}
+.ed{padding:16px max(2vw,14px);border-right:1px solid var(--line)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.bar .sp{flex:1}
+.fig{position:relative;min-height:420px;height:min(62vh,640px);background:var(--panel);border-radius:12px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;user-select:none}
+.hint{color:var(--mute);font-size:14px;margin:8px 0 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:6px}
+.legend>span{display:inline-flex;align-items:center;gap:6px}.legend svg{flex:none}
+svg .c{fill:var(--cell);stroke:var(--line);stroke-width:.4;cursor:pointer}
+svg .c.off{fill:transparent;stroke-dasharray:1.6 1.2;stroke:var(--mute);stroke-width:.5;opacity:.9}
+svg .box{fill:none;stroke:var(--ink);stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:6 4;opacity:.55;pointer-events:none}
+svg .plus{stroke:var(--mute);stroke-linecap:round;opacity:.7;pointer-events:none}
+svg .c.sel{fill:var(--sel)!important;opacity:1}
+svg .c.off.sel{fill-opacity:.45!important}
+svg .loop{fill:none;stroke:var(--ink);stroke-width:1px;vector-effect:non-scaling-stroke;pointer-events:none}
+svg .path{fill:none;stroke:var(--fil);stroke-linejoin:round;opacity:.9;pointer-events:none}
+svg .path.bad{stroke:var(--bad)}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}.ed{border-right:0}.fig{height:56vh;min-height:340px}}
+</style>
+<main class="app">
+<section class="ed">
+  <div class="bar" role="toolbar">
+    <button id="merge" data-i="merge" title="M">Verbinden</button>
+    <button id="split" data-i="split">Trennen</button>
+    <button id="toggle" title="Delete">Entfernen</button>
+    <button id="clear" data-i="clear" title="Esc">Auswahl leeren</button>
+    <span class="sp"></span>
+    <button id="undo" aria-label="Undo" title="Ctrl+Z">↶</button>
+    <button id="redo" aria-label="Redo" title="Ctrl+Y">↷</button>
+    <label style="display:flex;gap:6px;align-items:center;font-size:14px"><input type="checkbox" id="showpath" checked> <span data-i="showpath">Druckpfad</span></label>
+  </div>
+  <div class="fig"><svg id="svg" aria-label="Editor"></svg></div>
+  <p class="hint" id="hint"></p>
+  <div class="legend">
+    <span><svg width="16" height="16" viewBox="-10 -10 20 20" aria-hidden="true"><polygon points="0,-9 7.8,-4.5 7.8,4.5 0,9 -7.8,4.5 -7.8,-4.5" fill="var(--sel)" stroke="var(--line)" stroke-width="1"/></svg><span data-i="lg_sel">ausgewählt</span></span>
+    <span><svg width="26" height="16" viewBox="-16.5 -10 33 20" aria-hidden="true"><polygon points="-8,-9 -0.2,-4.5 -0.2,4.5 -8,9 -15.8,4.5 -15.8,-4.5" fill="hsl(137.5 70% 60% / .45)"/><polygon points="8,-9 15.8,-4.5 15.8,4.5 8,9 0.2,4.5 0.2,-4.5" fill="hsl(275 70% 60% / .45)"/></svg><span data-i="lg_grp">verbundene Waben (eine Farbe je Gruppe)</span></span>
+    <span><svg width="16" height="16" viewBox="-10 -10 20 20" aria-hidden="true"><polygon points="0,-9 7.8,-4.5 7.8,4.5 0,9 -7.8,4.5 -7.8,-4.5" fill="none" stroke="var(--fil)" stroke-width="2.4"/></svg><span data-i="lg_path">Düsenpfad (echte Linienbreite)</span></span>
+    <span><svg width="16" height="16" viewBox="-10 -10 20 20" aria-hidden="true"><polygon points="0,-9 7.8,-4.5 7.8,4.5 0,9 -7.8,4.5 -7.8,-4.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5 2"/><path d="M-3.5 0H3.5M0 -3.5V3.5" stroke="currentColor" stroke-width="1.4"/></svg><span data-i="lg_off">entfernte Zelle</span></span>
+  </div>
+</section>
+
+<style>
+.side{padding:16px max(2vw,14px);display:flex;flex-direction:column;gap:18px}
+.status{background:var(--sel);color:#101418;border-radius:12px;padding:14px 16px}
+.status.err{background:light-dark(#ffe1e1,#4a1d1f);color:var(--ink)}
+.status b{display:block;font-size:24px;font-weight:800;line-height:1.15}
+.status ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+fieldset{border:0;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px}
+legend{font-weight:800;font-size:15px;margin-bottom:8px;padding:0}
+.f{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mute)}
+.f input{font-size:16px;min-height:42px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;width:100%}
+.f input:disabled{opacity:.6}
+.bx[hidden]{display:none}
+.f .seg{width:max-content;max-width:100%}
+.chk{grid-column:1/-1;display:flex;gap:8px;align-items:center;font-size:14px}
+.stats{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;font-size:14px}
+.stats dt{color:var(--mute)}.stats dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.note{font-size:13px;color:var(--mute);margin:0}
+</style>
+<aside class="side">
+  <div class="status" id="status" aria-live="polite"><b>…</b></div>
+  <fieldset>
+    <legend data-i="g_grid">Raster</legend>
+    <label class="f"><span data-i="rows">Reihen</span><input id="rows" type="number" min="1" max="40" step="1"></label>
+    <label class="f"><span data-i="cols">Spalten</span><input id="cols" type="number" min="1" max="40" step="1"></label>
+    <div class="f" style="grid-column:1/-1"><span data-i="sizeby">Größe festlegen über</span>
+      <div class="seg" id="sizeby"><button data-s="pitch" data-i="sb_pitch">Zellraster</button><button data-s="box" data-i="sb_box">Box-Innenmaß</button></div></div>
+    <label class="f bx"><span data-i="box_w">Box-Breite (X)</span><input id="box_w" data-len type="number" step="any"></label>
+    <label class="f bx"><span data-i="box_d">Box-Tiefe (Y)</span><input id="box_d" data-len type="number" step="any"></label>
+    <label class="f bx"><span data-i="clr">Spiel je Seite</span><input id="clr" data-len type="number" step="any"></label>
+    <div class="f bx" style="grid-column:1/-1"><span data-i="shape">Wabenform</span>
+      <div class="seg" id="fit"><button data-f="regular" data-i="f_reg">Regelmäßig</button><button data-f="stretch" data-i="f_str">Gestreckt</button></div></div>
+    <label class="f" style="grid-column:1/-1"><span data-i="pitch">Zellraster (Mitte zu Mitte)</span><input id="pitch" data-len type="number" step="any"></label>
+  </fieldset>
+  <fieldset>
+    <legend data-i="g_body">Körper</legend>
+    <label class="f"><span data-i="height">Höhe</span><input id="height" data-len type="number" step="any"></label>
+    <label class="f"><span data-i="base">Boden</span><input id="base" data-len type="number" step="any"></label>
+  </fieldset>
+  <fieldset>
+    <legend data-i="g_print">Druck</legend>
+    <label class="f"><span data-i="line">Linienbreite (wie im Slicer)</span><input id="line" data-len type="number" step="any"></label>
+    <label class="f"><span data-i="gap">Schlitz</span><input id="gap" data-len type="number" step="any"></label>
+    <label class="chk"><input type="checkbox" id="neckauto"> <span data-i="neckauto">Steg automatisch (Linienbreite + 0,25 mm)</span></label>
+    <label class="f"><span data-i="neck">Steg an Verbindungsstelle</span><input id="neck" data-len type="number" step="any"></label>
+  </fieldset>
+  <dl class="stats" id="stats"></dl>
+  <div class="acts">
+    <button class="pri" id="stl" data-i="stl">STL herunterladen</button>
+    <button id="save" data-i="save">Projekt speichern</button>
+    <button id="load" data-i="load">Projekt laden</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+  <p class="note" id="dlnote"></p>
+</aside>
+</main>
+
+<style>
+.b3{padding:18px max(3vw,16px) 28px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr);gap:24px}
+.b3 h2{font-size:20px;font-weight:800;margin-bottom:10px}
+.v3{position:relative;height:min(60vh,520px);min-height:320px;border-radius:12px;background:light-dark(#e9edf1,#0b0f13);overflow:hidden}
+.v3 canvas{position:absolute;inset:0;width:100%!important;height:100%!important}
+.v3 .msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:14px;padding:20px;text-align:center}
+.tips ol{padding-left:20px;margin:0;font-size:15px}.tips li{margin-bottom:6px}
+.tips code{background:var(--panel);padding:1px 5px;border-radius:4px}
+@media(max-width:900px){.b3{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="b3">
+  <div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;margin-bottom:10px"><h2 data-i="h3d" style="margin:0">3D-Vorschau</h2>
+    <div class="seg" id="view3"><button data-v="print" aria-pressed="true" data-i="v_print">Druck</button><button data-v="solid" aria-pressed="false" data-i="v_solid">STL-Körper</button></div></div>
+    <div class="v3" id="v3"><div class="msg" id="v3msg" data-i="loading3d">3D wird geladen …</div></div>
+  </div>
+  <div class="tips">
+    <h2 data-i="htips">Slicer-Einstellungen</h2>
+    <ol id="tips"></ol>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/clipper.js"></script>
+<script type="module">
+{
+/*CORE*/
+/*MESH*/
+
+// ---------- i18n ----------
+const T = {
+de:{lg_grp:'verbundene Waben (eine Farbe je Gruppe)',sizeby:'Größe festlegen über',sb_pitch:'Zellraster',sb_box:'Box-Innenmaß',box_w:'Box-Breite (X)',box_d:'Box-Tiefe (Y)',clr:'Spiel je Seite',shape:'Wabenform',f_reg:'Regelmäßig',f_str:'Gestreckt',s_pitch:'Zellraster X / Y',w_stretch:'Waben stark verzerrt (über 15 %).',v_print:'Druck',v_solid:'STL-Körper',title:'Hex-Organizer für Vase-Modus',lead:'Waben anklicken, verbinden oder entfernen. Die Seite baut eine einzige Kontur, die der Slicer im Spiral-Vase-Modus druckt.',del:'Entfernen',restore:'Wiederherstellen',merge:'Verbinden',split:'Trennen',clear:'Auswahl leeren',showpath:'Druckpfad',lg_sel:'ausgewählt',lg_path:'Düsenpfad (echte Linienbreite)',lg_off:'entfernte Zelle',g_grid:'Raster',rows:'Reihen',cols:'Spalten',pitch:'Zellraster (Mitte zu Mitte)',g_body:'Körper',height:'Höhe',base:'Boden',g_print:'Druck',line:'Linienbreite (wie im Slicer)',gap:'Schlitz',neckauto:'Steg automatisch (Linienbreite + 0,25 mm)',neck:'Steg an Verbindungsstelle',stl:'STL herunterladen',save:'Projekt speichern',load:'Projekt laden',h3d:'3D-Vorschau',loading3d:'3D wird geladen …',htips:'Slicer-Einstellungen',
+hint:'Waben anklicken oder darüberziehen, um sie auszuwählen. Dann eine Aktion wählen. Tasten: M verbinden, Entf entfernen, Esc Auswahl leeren.',
+ok:'Druckbar: eine Kontur',err:'Nicht druckbar',warn:'Hinweis',
+e_no_cells:'Keine Zellen vorhanden.',e_island:'Alle Zellen müssen über Wände zusammenhängen. Eine verbundene Gruppe darf keine Zelle umschließen.',e_multi_loops:'Die Kontur zerfällt in mehrere Teile.',e_too_small:'Zellen zu klein für diesen Steg. Zellraster vergrößern oder Linienbreite verkleinern.',e_internal:'Interner Fehler.',e_neck:'Steg muss breiter als die Linienbreite sein.',e_perim:n=>`Slicer-Simulation: Perimeter zerfällt in ${n} Teile.`,w_gap:'Schlitz unter 0,1 mm: der Slicer kann ihn schließen (Slice gap closing radius).',w_merge:'Auswahl ist nicht zusammenhängend: jede zusammenhängende Teilgruppe wird einzeln verbunden.',
+s_size:'Außenmaße',s_walls:'Wände außen / innen',s_inner:'Nutzbare Zellweite',s_neck:'Steg / Spalt am Stoß',s_cells:'Zellen / Fächer',s_tris:'Dreiecke',
+dl_na:'Download ist in dieser Ansicht nicht verfügbar. Öffne die Seite in claude.ai.',dl_no:'Download abgelehnt.',dl_ok:'Gespeichert.',load_bad:'Datei konnte nicht gelesen werden.',no3d:'3D-Vorschau nicht verfügbar (Bibliothek nicht geladen).',
+tips:(b,l,g)=>[`Spiral-Vase-Modus einschalten.`,`Linienbreite im Slicer = <code>${l}</code>, wie hier eingestellt.`,`Bodenschichten so wählen, dass sie den Boden abdecken: Boden <code>${b}</code> ÷ Schichthöhe.`,`„Slice gap closing radius“ (PrusaSlicer, Orca, Creality Print) muss kleiner als <code>${g}</code> sein (halber Schlitz). Standard 0,049 mm passt.`,`Innenwände entstehen aus zwei Linien, Außenwände aus einer.`]},
+en:{lg_grp:'merged cells (one colour per group)',sizeby:'Set size by',sb_pitch:'Cell pitch',sb_box:'Box inner size',box_w:'Box width (X)',box_d:'Box depth (Y)',clr:'Clearance per side',shape:'Cell shape',f_reg:'Regular',f_str:'Stretched',s_pitch:'Cell pitch X / Y',w_stretch:'Cells strongly distorted (over 15 %).',v_print:'Print',v_solid:'STL body',title:'Hex organizer for vase mode',lead:'Click cells to merge or remove them. The page builds one single contour that the slicer prints in spiral vase mode.',del:'Remove',restore:'Restore',merge:'Merge',split:'Split',clear:'Clear selection',showpath:'Print path',lg_sel:'selected',lg_path:'nozzle path (true line width)',lg_off:'removed cell',g_grid:'Grid',rows:'Rows',cols:'Columns',pitch:'Cell pitch (center to center)',g_body:'Body',height:'Height',base:'Floor',g_print:'Print',line:'Line width (as in slicer)',gap:'Slit',neckauto:'Auto neck (line width + 0.25 mm)',neck:'Neck at joints',stl:'Download STL',save:'Save project',load:'Load project',h3d:'3D preview',loading3d:'Loading 3D …',htips:'Slicer settings',
+hint:'Click or drag over cells to select them. Then choose an action. Keys: M merge, Delete remove, Esc clear selection.',
+ok:'Printable: one contour',err:'Not printable',warn:'Note',
+e_no_cells:'No cells.',e_island:'All cells must connect through walls. A merged group must not enclose a cell.',e_multi_loops:'The contour splits into several parts.',e_too_small:'Cells too small for this neck. Increase the pitch or decrease the line width.',e_internal:'Internal error.',e_neck:'Neck must be wider than the line width.',e_perim:n=>`Slicer simulation: perimeter splits into ${n} parts.`,w_gap:'Slit below 0.1 mm: the slicer can close it (slice gap closing radius).',w_merge:'Selection is not contiguous: each contiguous part is merged separately.',
+s_size:'Outer size',s_walls:'Walls outer / inner',s_inner:'Usable cell width',s_neck:'Neck / gap at joint',s_cells:'Cells / compartments',s_tris:'Triangles',
+dl_na:'Download is not available in this view. Open the page in claude.ai.',dl_no:'Download declined.',dl_ok:'Saved.',load_bad:'Could not read the file.',no3d:'3D preview not available (library did not load).',
+tips:(b,l,g)=>[`Turn on spiral vase mode.`,`Line width in the slicer = <code>${l}</code>, as set here.`,`Set bottom layers to cover the floor: floor <code>${b}</code> ÷ layer height.`,`“Slice gap closing radius” (PrusaSlicer, Orca, Creality Print) must be smaller than <code>${g}</code> (half the slit). The default 0.049 mm works.`,`Inner walls are two lines, outer walls one line.`]},
+uk:{lg_grp:'об’єднані стільники (свій колір для кожної групи)',sizeby:'Розмір задається через',sb_pitch:'Крок стільників',sb_box:'Розмір коробки',box_w:'Ширина коробки (X)',box_d:'Глибина коробки (Y)',clr:'Зазор з кожного боку',shape:'Форма стільників',f_reg:'Правильні',f_str:'Розтягнуті',s_pitch:'Крок стільників X / Y',w_stretch:'Стільники сильно спотворені (понад 15 %).',v_print:'Друк',v_solid:'Тіло STL',title:'Стільниковий органайзер для vase mode',lead:'Клацай по стільниках, щоб об’єднати або видалити їх. Сторінка будує один контур, який слайсер друкує в режимі спіральної вази.',del:'Видалити',restore:'Повернути',merge:'Об’єднати',split:'Розділити',clear:'Зняти вибір',showpath:'Шлях сопла',lg_sel:'вибрано',lg_path:'шлях сопла (реальна ширина лінії)',lg_off:'видалений стільник',g_grid:'Сітка',rows:'Ряди',cols:'Колонки',pitch:'Крок стільників (центр–центр)',g_body:'Корпус',height:'Висота',base:'Дно',g_print:'Друк',line:'Ширина лінії (як у слайсері)',gap:'Проріз',neckauto:'Перемичка авто (ширина лінії + 0,25 мм)',neck:'Перемичка в стику',stl:'Завантажити STL',save:'Зберегти проєкт',load:'Відкрити проєкт',h3d:'3D-перегляд',loading3d:'Завантаження 3D …',htips:'Налаштування слайсера',
+hint:'Клацни по стільниках або проведи по них, щоб вибрати. Потім вибери дію. Клавіші: M — об’єднати, Delete — видалити, Esc — зняти вибір.',
+ok:'Друкується: один контур',err:'Не друкується',warn:'Зауваження',
+e_no_cells:'Немає стільників.',e_island:'Усі стільники мають з’єднуватися стінками. Об’єднана група не повинна оточувати стільник.',e_multi_loops:'Контур розпадається на частини.',e_too_small:'Стільники замалі для цієї перемички. Збільш крок або зменш ширину лінії.',e_internal:'Внутрішня помилка.',e_neck:'Перемичка має бути ширшою за лінію.',e_perim:n=>`Симуляція слайсера: периметр розпадається на ${n} частин.`,w_gap:'Проріз менше 0,1 мм: слайсер може його закрити (slice gap closing radius).',w_merge:'Вибір не суцільний: кожна суцільна частина об’єднується окремо.',
+s_size:'Габарити',s_walls:'Стінки зовн. / внутр.',s_inner:'Корисна ширина стільника',s_neck:'Перемичка / щілина в стику',s_cells:'Стільники / відсіки',s_tris:'Трикутники',
+dl_na:'Завантаження в цьому вікні недоступне. Відкрий сторінку в claude.ai.',dl_no:'Завантаження відхилено.',dl_ok:'Збережено.',load_bad:'Не вдалося прочитати файл.',no3d:'3D-перегляд недоступний (бібліотека не завантажилася).',
+tips:(b,l,g)=>[`Увімкни режим спіральної вази.`,`Ширина лінії в слайсері = <code>${l}</code>, як тут.`,`Кількість нижніх шарів має покрити дно: дно <code>${b}</code> ÷ висота шару.`,`«Slice gap closing radius» (PrusaSlicer, Orca, Creality Print) менше за <code>${g}</code> (половина прорізу). Стандартні 0,049 мм підходять.`,`Внутрішні стінки — дві лінії, зовнішні — одна.`]},
+ru:{lg_grp:'объединённые соты (свой цвет у каждой группы)',sizeby:'Размер задаётся через',sb_pitch:'Шаг сот',sb_box:'Размер коробки',box_w:'Ширина коробки (X)',box_d:'Глубина коробки (Y)',clr:'Зазор с каждой стороны',shape:'Форма сот',f_reg:'Правильные',f_str:'Растянутые',s_pitch:'Шаг сот X / Y',w_stretch:'Соты сильно искажены (больше 15 %).',v_print:'Печать',v_solid:'Тело STL',title:'Сотовый органайзер для vase mode',lead:'Кликай по сотам, чтобы объединить или удалить их. Страница строит один контур, который слайсер печатает в режиме спиральной вазы.',del:'Удалить',restore:'Вернуть',merge:'Объединить',split:'Разделить',clear:'Снять выбор',showpath:'Путь сопла',lg_sel:'выбрано',lg_path:'путь сопла (реальная ширина линии)',lg_off:'удалённая сота',g_grid:'Сетка',rows:'Ряды',cols:'Колонки',pitch:'Шаг сот (центр–центр)',g_body:'Корпус',height:'Высота',base:'Дно',g_print:'Печать',line:'Ширина линии (как в слайсере)',gap:'Прорезь',neckauto:'Перемычка авто (ширина линии + 0,25 мм)',neck:'Перемычка в стыке',stl:'Скачать STL',save:'Сохранить проект',load:'Загрузить проект',h3d:'3D-превью',loading3d:'Загрузка 3D …',htips:'Настройки слайсера',
+hint:'Кликни по сотам или проведи по ним, чтобы выбрать. Потом выбери действие. Клавиши: M — объединить, Delete — удалить, Esc — снять выбор.',
+ok:'Печатается: один контур',err:'Не печатается',warn:'Замечание',
+e_no_cells:'Нет сот.',e_island:'Все соты должны соединяться стенками. Объединённая группа не должна окружать соту.',e_multi_loops:'Контур распадается на части.',e_too_small:'Соты слишком малы для этой перемычки. Увеличь шаг или уменьши ширину линии.',e_internal:'Внутренняя ошибка.',e_neck:'Перемычка должна быть шире линии.',e_perim:n=>`Симуляция слайсера: периметр распадается на ${n} частей.`,w_gap:'Прорезь меньше 0,1 мм: слайсер может её закрыть (slice gap closing radius).',w_merge:'Выбор не сплошной: каждая сплошная часть объединяется отдельно.',
+s_size:'Габариты',s_walls:'Стенки наруж. / внутр.',s_inner:'Полезная ширина соты',s_neck:'Перемычка / щель в стыке',s_cells:'Соты / отсеки',s_tris:'Треугольники',
+dl_na:'Скачивание в этом окне недоступно. Открой страницу в claude.ai.',dl_no:'Скачивание отклонено.',dl_ok:'Сохранено.',load_bad:'Не удалось прочитать файл.',no3d:'3D-превью недоступно (библиотека не загрузилась).',
+tips:(b,l,g)=>[`Включи режим спиральной вазы.`,`Ширина линии в слайсере = <code>${l}</code>, как здесь.`,`Число нижних слоёв должно покрыть дно: дно <code>${b}</code> ÷ высота слоя.`,`«Slice gap closing radius» (PrusaSlicer, Orca, Creality Print) меньше <code>${g}</code> (половина прорези). Стандартные 0,049 мм подходят.`,`Внутренние стенки — две линии, наружные — одна.`]},
+};
+
+// ---------- state ----------
+const KEY = 'hexvase.v1';
+const defaults = () => {
+  const s = { rows: 4, cols: 5, pitch: 31.75, height: 76.2, base: 0.4, line: 0.45, gap: 0.127, neck_auto: true, neck: 0.7, size_by: 'pitch', box_w: 200, box_d: 100, clr: 0.5, fit: 'regular', cells: {} };
+  for (let r = 0; r < s.rows; r++) for (let c = 0; c < s.cols; c++) s.cells[r + ',' + c] = { on: !(r % 2 && c === s.cols - 1), g: null };
+  return s;
+};
+let S = defaults();
+let ui = { unit: 'mm', lang: (navigator.language || 'de').slice(0, 2), mode: 'select', path: true, view: 'print' };
+try { const v = JSON.parse(localStorage.getItem(KEY)); if (v?.S?.cells) S = { ...defaults(), ...v.S }; if (v?.ui) ui = { ...ui, ...v.ui }; } catch (e) {}
+if (!T[ui.lang]) ui.lang = 'de';
+const sel = new Set();
+let undo = [], redo = [];
+const t = (k) => T[ui.lang][k] ?? T.de[k];
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ S, ui })); } catch (e) {} };
+const snap = () => JSON.stringify(S);
+const commit = (before) => { if (before !== snap()) { undo.push(before); if (undo.length > 100) undo.shift(); redo = []; } update(); };
+
+const cell = (r, c) => (S.cells[r + ',' + c] ??= { on: true, g: null });
+const nbrs = (r, c) => {
+  const o = r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]];
+  return [[0, -1], [0, 1], ...o].map(([dr, dc]) => [r + dr, c + dc]).filter(([a, b]) => a >= 0 && b >= 0 && a < S.rows && b < S.cols);
+};
+let gid_next = 1;
+const new_gid = () => { let m = 0; for (const v of Object.values(S.cells)) if (v.g > m) m = v.g; return Math.max(m + 1, gid_next++); };
+
+// split groups into connected parts; single cells get no group
+function normalize() {
+  const seen = new Set();
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    const x = cell(r, c);
+    if (!x.on) x.g = null;
+  }
+  const used = new Set();
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    const x = cell(r, c), k = r + ',' + c;
+    if (x.g == null || seen.has(k)) continue;
+    const comp = [], st = [[r, c]]; seen.add(k);
+    while (st.length) {
+      const [a, b] = st.pop(); comp.push([a, b]);
+      for (const [p, q] of nbrs(a, b)) { const y = cell(p, q), kk = p + ',' + q; if (!seen.has(kk) && y.on && y.g === x.g) { seen.add(kk); st.push([p, q]); } }
+    }
+    let g = x.g;
+    if (used.has(g)) g = new_gid();
+    used.add(g);
+    for (const [a, b] of comp) cell(a, b).g = comp.length > 1 ? g : null;
+  }
+}
+
+// ---------- compute ----------
+const neck_mm = () => (S.neck_auto ? S.line + 0.25 : S.neck);
+let R = null, P = null, M = null; // loop result, perimeter paths, mesh
+// pitch and stretch from the chosen size mode
+function geom() {
+  if (S.size_by !== 'box') return { pitch: S.pitch, kx: 1, ky: 1 };
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, n = 0;
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    if (!cell(r, c).on) continue; n++;
+    for (const [x, y] of cell_corners(r, c, 1)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  }
+  if (!n) return { pitch: S.pitch, kx: 1, ky: 1 };
+  const aw = Math.max(1, S.box_w - 2 * S.clr), ad = Math.max(1, S.box_d - 2 * S.clr);
+  const px = aw / (x1 - x0), py = ad / (y1 - y0);
+  if (S.fit === 'stretch') return { pitch: px, kx: 1, ky: py / px };
+  return { pitch: Math.min(px, py), kx: 1, ky: 1 };
+}
+let G = { pitch: S.pitch, kx: 1, ky: 1 };
+const corners = (r, c) => cell_corners(r, c, G.pitch).map(([x, y]) => [x * G.kx, y * G.ky]);
+function compute() {
+  const cells = [];
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) { const x = cell(r, c); if (x.on) cells.push({ r, c, group: x.g }); }
+  const errs = [], warns = [];
+  G = geom();
+  R = build_loop({ pitch: G.pitch, cells, kx: G.kx, ky: G.ky }, { gap: S.gap, neck: neck_mm() });
+  errs.push(...(R.errors || []).map((e) => t('e_' + e)));
+  if (neck_mm() <= S.line) errs.push(t('e_neck'));
+  if (S.gap < 0.1) warns.push(t('w_gap'));
+  if (Math.abs(G.ky - 1) > 0.15) warns.push(t('w_stretch'));
+  P = null;
+  if (R.poly?.length && window.ClipperLib) {
+    const C = window.ClipperLib, K = 1e4;
+    const co = new C.ClipperOffset(2, 0.25 * K);
+    co.AddPath(R.poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) })), C.JoinType.jtMiter, C.EndType.etClosedPolygon);
+    const out = new C.Paths(); co.Execute(out, (-S.line / 2) * K);
+    const outers = out.filter((p) => C.Clipper.Orientation(p)).length;
+    P = { paths: out.map((p) => p.map((q) => [q.X / K, q.Y / K])), outers };
+    if (outers !== 1 && !errs.length) errs.push(t('e_perim')(outers));
+  }
+  M = null;
+  if (!errs.length && earcut_ok) { try { M = build_mesh(R, { height: S.height, base: S.base }); } catch (e) { errs.push(t('e_internal')); } }
+  return { errs, warns, cells };
+}
+
+// ---------- units ----------
+const F = () => (ui.unit === 'in' ? 25.4 : 1);
+const fmt = (mm, d) => { const v = mm / F(); const dd = d ?? (ui.unit === 'in' ? 4 : 2); return (+v.toFixed(dd)).toLocaleString(ui.lang); };
+const u = () => (ui.unit === 'in' ? ' in' : ' mm');
+const LEN = ['pitch', 'height', 'base', 'line', 'gap', 'neck', 'box_w', 'box_d', 'clr'];
+function fill_inputs() {
+  document.getElementById('rows').value = S.rows; document.getElementById('cols').value = S.cols;
+  for (const k of LEN) { const el = document.getElementById(k); el.value = +(S[k] / F()).toFixed(ui.unit === 'in' ? 4 : 3); el.step = ui.unit === 'in' ? '0.001' : '0.01'; }
+  document.getElementById('neck').value = +(neck_mm() / F()).toFixed(ui.unit === 'in' ? 4 : 3);
+  const box = S.size_by === 'box';
+  for (const el of document.querySelectorAll('.bx')) el.hidden = !box;
+  document.getElementById('pitch').disabled = box;
+  if (box) document.getElementById('pitch').value = +(G.pitch / F()).toFixed(ui.unit === 'in' ? 4 : 2);
+  for (const b of document.querySelectorAll('#sizeby button')) b.setAttribute('aria-pressed', b.dataset.s === S.size_by);
+  for (const b of document.querySelectorAll('#fit button')) b.setAttribute('aria-pressed', b.dataset.f === S.fit);
+  document.getElementById('neck').disabled = S.neck_auto;
+  document.getElementById('neckauto').checked = S.neck_auto;
+}
+
+// ---------- 2D view ----------
+const svg = document.getElementById('svg');
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const hue = (g) => (g * 137.5) % 360;
+function draw2d() {
+  const pts = [];
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) pts.push(...corners(r, c));
+  // box outline, centered on the present cells
+  let box = '';
+  if (S.size_by === 'box') {
+    const on = [];
+    for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) if (cell(r, c).on) on.push(...corners(r, c));
+    if (on.length) {
+      const ox = on.map((p) => p[0]), oy = on.map((p) => -p[1]);
+      const cx = (Math.min(...ox) + Math.max(...ox)) / 2, cy = (Math.min(...oy) + Math.max(...oy)) / 2;
+      const bx = [cx - S.box_w / 2, cy - S.box_d / 2];
+      pts.push([bx[0], -bx[1]], [bx[0] + S.box_w, -(bx[1] + S.box_d)]);
+      box = `<rect class="box" x="${bx[0]}" y="${bx[1]}" width="${S.box_w}" height="${S.box_d}"/>`;
+    }
+  }
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => -p[1]);
+  const m = G.pitch * 0.15, x0 = Math.min(...xs) - m, y0 = Math.min(...ys) - m, w = Math.max(...xs) - x0 + m, h = Math.max(...ys) - y0 + m;
+  svg.setAttribute('viewBox', `${x0} ${y0} ${w} ${h}`);
+  const pt = (p) => p[0].toFixed(3) + ',' + (-p[1]).toFixed(3);
+  let s = '', plus = '';
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    const x = cell(r, c), k = r + ',' + c;
+    const cls = 'c' + (x.on ? '' : ' off') + (sel.has(k) ? ' sel' : '');
+    const st = x.on && x.g != null ? ` style="fill:hsl(${hue(x.g)} 70% 60% / .35)"` : '';
+    s += `<polygon class="${cls}" data-k="${k}"${st} points="${corners(r, c).map(pt).join(' ')}"/>`;
+    if (!x.on) {
+      const c0 = cell_center(r, c, G.pitch), cx = c0[0] * G.kx, cy = c0[1] * G.ky, a = G.pitch * 0.12;
+      plus += `<path class="plus" stroke-width="${(G.pitch * 0.025).toFixed(3)}" d="M${cx - a},${-cy}H${cx + a}M${cx},${-cy - a}V${-cy + a}"/>`;
+    }
+  }
+  s += plus + box;
+  if (R?.poly?.length) s += `<polygon class="loop" points="${R.poly.map(pt).join(' ')}"/>`;
+  if (ui.path && P) {
+    const d = P.paths.map((p) => 'M' + p.map(pt).join('L') + 'Z').join('');
+    s += `<path class="path${P.outers !== 1 ? ' bad' : ''}" stroke-width="${S.line}" d="${d}"/>`;
+  }
+  svg.innerHTML = s;
+}
+
+// ---------- status ----------
+function show_status(res) {
+  const st = document.getElementById('status');
+  st.classList.toggle('err', res.errs.length > 0);
+  const list = [...res.errs, ...res.warns.map((w) => t('warn') + ': ' + w)];
+  st.innerHTML = `<b>${esc(res.errs.length ? t('err') : t('ok'))}</b>` + (list.length ? `<ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+  const groups = new Set(res.cells.map((c, i) => (c.group != null ? 'g' + c.group : 's' + i)));
+  let size = '–';
+  if (R?.verts && R.boundary?.length) {
+    const vs = R.boundary.map(([a]) => R.verts[a]);
+    const xs = vs.map((p) => p[0]), ys = vs.map((p) => p[1]);
+    size = `${fmt(Math.max(...xs) - Math.min(...xs), 1)} × ${fmt(Math.max(...ys) - Math.min(...ys), 1)} × ${fmt(S.height, 1)}${u()}`;
+  }
+  const rows = [
+    [t('s_size'), size],
+    [t('s_walls'), `${fmt(S.line)} / ${fmt(2 * S.line)}${u()}`],
+    [t('s_pitch'), `${fmt(G.pitch * G.kx, 1)} / ${fmt(G.pitch * G.ky, 1)}${u()}`],
+    [t('s_inner'), `≈ ${fmt(G.pitch * Math.min(G.kx, G.ky) - 2 * S.line, 1)}${u()}`],
+    [t('s_neck'), `${fmt(neck_mm())} / ≈ ${fmt(Math.max(0, neck_mm() - S.line))}${u()}`],
+    [t('s_cells'), `${res.cells.length} / ${groups.size}`],
+    [t('s_tris'), M ? (M.tri.length / 3).toLocaleString(ui.lang) : '–'],
+  ];
+  document.getElementById('stats').innerHTML = rows.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('');
+  document.getElementById('stl').disabled = !M;
+  document.getElementById('tips').innerHTML = t('tips')(esc(fmt(S.base) + u()), esc(fmt(S.line) + u()), esc(fmt(S.gap / 2, ui.unit === 'in' ? 4 : 3) + u())).map((x) => `<li>${x}</li>`).join('');
+}
+
+function apply_lang() {
+  document.documentElement.lang = ui.lang;
+  document.getElementById('lang').value = ui.lang;
+  for (const el of document.querySelectorAll('[data-i]')) { const v = t(el.dataset.i); if (typeof v === 'string') el.textContent = v; }
+  document.title = t('title');
+  document.getElementById('hint').textContent = t('hint');
+  sync_buttons();
+}
+function apply_toggles() {
+  for (const b of document.querySelectorAll('#units button')) b.setAttribute('aria-pressed', b.dataset.u === ui.unit);
+  document.getElementById('showpath').checked = ui.path;
+  for (const b of document.querySelectorAll('#view3 button')) b.setAttribute('aria-pressed', b.dataset.v === ui.view);
+}
+
+let last_res = null;
+function update() {
+  normalize();
+  last_res = compute();
+  draw2d(); show_status(last_res); fill_inputs(); sync_buttons(); persist();
+  schedule3d();
+}
+
+// ---------- editor input ----------
+let paint = null;
+const key_at = (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); return el?.dataset?.k ?? null; };
+function paint_cell(k) {
+  if (!k || paint.done.has(k)) return; paint.done.add(k);
+  const [r, c] = k.split(',').map(Number);
+  paint.val ? sel.add(k) : sel.delete(k);
+}
+svg.addEventListener('pointerdown', (e) => {
+  const k = e.target.dataset?.k; if (!k) return;
+  e.preventDefault();
+  paint = { done: new Set(), val: !sel.has(k) };
+  svg.setPointerCapture(e.pointerId);
+  paint_cell(k); draw2d(); sync_buttons();
+});
+svg.addEventListener('pointermove', (e) => {
+  if (!paint) return;
+  const k = key_at(e); if (!k || paint.done.has(k)) return;
+  paint_cell(k); draw2d(); sync_buttons();
+});
+const end_paint = () => { paint = null; };
+svg.addEventListener('pointerup', end_paint); svg.addEventListener('pointercancel', end_paint);
+
+// selection info for buttons
+function sel_info() {
+  let on = 0, off = 0, grouped = 0;
+  for (const k of sel) { const x = S.cells[k]; if (!x) continue; if (x.on) { on++; if (x.g != null) grouped++; } else off++; }
+  return { on, off, grouped };
+}
+function sync_buttons() {
+  const i = sel_info();
+  document.getElementById('merge').disabled = i.on < 2;
+  document.getElementById('split').disabled = i.grouped === 0;
+  const tg = document.getElementById('toggle');
+  tg.disabled = i.on + i.off === 0;
+  tg.textContent = i.on === 0 && i.off > 0 ? t('restore') : t('del');
+  document.getElementById('clear').disabled = sel.size === 0;
+}
+function toggle_cells() {
+  const i = sel_info(); if (i.on + i.off === 0) return;
+  const before = snap(), val = i.on === 0;
+  for (const k of sel) { const x = S.cells[k]; if (!x) continue; x.on = val; if (!val) x.g = null; }
+  commit(before);
+}
+document.getElementById('toggle').onclick = toggle_cells;
+document.getElementById('merge').onclick = () => {
+  const before = snap(), ks = [...sel].filter((k) => { const [r, c] = k.split(',').map(Number); return cell(r, c).on; });
+  if (ks.length < 2) return;
+  const g = new_gid();
+  // pull in whole groups that the selection touches
+  const gs = new Set(ks.map((k) => S.cells[k].g).filter((x) => x != null));
+  for (const v of Object.values(S.cells)) if (gs.has(v.g)) v.g = g;
+  for (const k of ks) S.cells[k].g = g;
+  // contiguity hint
+  const set = new Set(ks), seen = new Set([ks[0]]), st = [ks[0]];
+  while (st.length) { const [r, c] = st.pop().split(',').map(Number); for (const [p, q] of nbrs(r, c)) { const kk = p + ',' + q; if (set.has(kk) && !seen.has(kk)) { seen.add(kk); st.push(kk); } } }
+  sel.clear(); commit(before);
+  if (seen.size < set.size) { const st2 = document.getElementById('status'); st2.insertAdjacentHTML('beforeend', `<ul><li>${esc(t('w_merge'))}</li></ul>`); }
+};
+document.getElementById('split').onclick = () => {
+  const before = snap(), gs = new Set([...sel].map((k) => S.cells[k]?.g).filter((x) => x != null));
+  for (const v of Object.values(S.cells)) if (gs.has(v.g)) v.g = null;
+  sel.clear(); commit(before);
+};
+document.getElementById('clear').onclick = () => { sel.clear(); draw2d(); sync_buttons(); };
+const do_undo = () => { if (!undo.length) return; redo.push(snap()); S = JSON.parse(undo.pop()); sel.clear(); update(); };
+const do_redo = () => { if (!redo.length) return; undo.push(snap()); S = JSON.parse(redo.pop()); sel.clear(); update(); };
+document.getElementById('undo').onclick = do_undo; document.getElementById('redo').onclick = do_redo;
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? do_redo() : do_undo(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); do_redo(); }
+  else if (e.key === 'Escape') { sel.clear(); draw2d(); sync_buttons(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); toggle_cells(); }
+  else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) document.getElementById('merge').click();
+});
+for (const b of document.querySelectorAll('#units button')) b.onclick = () => { ui.unit = b.dataset.u; apply_toggles(); update(); };
+document.getElementById('lang').onchange = (e) => { ui.lang = e.target.value; apply_lang(); update(); };
+for (const b of document.querySelectorAll('#view3 button')) b.onclick = () => { ui.view = b.dataset.v; apply_toggles(); persist(); build3d(); };
+document.getElementById('showpath').onchange = (e) => { ui.path = e.target.checked; persist(); draw2d(); };
+
+// parameter inputs
+const clampi = (v, a, b) => Math.min(b, Math.max(a, Math.round(v)));
+for (const id of ['rows', 'cols']) document.getElementById(id).addEventListener('change', (e) => {
+  const v = +e.target.value; if (!(v > 0)) return fill_inputs();
+  const before = snap(); S[id] = clampi(v, 1, 40);
+  for (const k of [...sel]) { const [r, c] = k.split(',').map(Number); if (r >= S.rows || c >= S.cols) sel.delete(k); }
+  commit(before);
+});
+const LIM = { box_w: [5, 2000], box_d: [5, 2000], clr: [0, 20], pitch: [5, 300], height: [1, 500], base: [0, 20], line: [0.1, 3], gap: [0.01, 1], neck: [0.1, 10] };
+for (const id of LEN) document.getElementById(id).addEventListener('change', (e) => {
+  const v = +e.target.value * F(); if (!(v >= 0)) return fill_inputs();
+  const before = snap(); S[id] = Math.min(LIM[id][1], Math.max(LIM[id][0], v)); commit(before);
+});
+for (const b of document.querySelectorAll('#sizeby button')) b.onclick = () => {
+  const before = snap();
+  if (b.dataset.s === 'box' && S.size_by !== 'box') {
+    // start from the current outer size
+    const g0 = geom(); let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) if (cell(r, c).on) for (const [x, y] of cell_corners(r, c, g0.pitch)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    if (x1 > x0) { S.box_w = +(x1 - x0 + 2 * S.clr).toFixed(1); S.box_d = +(y1 - y0 + 2 * S.clr).toFixed(1); }
+  }
+  if (b.dataset.s === 'pitch' && S.size_by === 'box') S.pitch = +G.pitch.toFixed(3);
+  S.size_by = b.dataset.s; commit(before);
+};
+for (const b of document.querySelectorAll('#fit button')) b.onclick = () => { const before = snap(); S.fit = b.dataset.f; commit(before); };
+document.getElementById('neckauto').onchange = (e) => { const before = snap(); S.neck_auto = e.target.checked; if (!S.neck_auto) S.neck = S.line + 0.25; commit(before); };
+
+// ---------- downloads ----------
+let dl = null;
+const note = (s) => (document.getElementById('dlnote').textContent = s);
+(async () => { try { dl = window.claude ? await window.claude.use('downloads') : null; } catch (e) { dl = null; } })();
+async function save_file(name, data) {
+  if (dl) {
+    try { await dl.save({ filename: name, data }); note(t('dl_ok')); }
+    catch (e) { note(e?.code === 'declined' ? t('dl_no') : t('dl_na')); }
+    return;
+  }
+  if (window.claude) { note(t('dl_na')); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = name; a.click();
+}
+document.getElementById('stl').onclick = () => {
+  if (!M) return;
+  // move model to positive XY
+  const pos = M.pos.slice(); let mx = Infinity, my = Infinity;
+  for (let i = 0; i < pos.length; i += 3) { mx = Math.min(mx, pos[i]); my = Math.min(my, pos[i + 1]); }
+  for (let i = 0; i < pos.length; i += 3) { pos[i] -= mx; pos[i + 1] -= my; }
+  const name = S.size_by === 'box' ? `hex_vase_${S.cols}x${S.rows}_box_${+S.box_w.toFixed(1)}x${+S.box_d.toFixed(1)}_h${+S.height.toFixed(1)}.stl` : `hex_vase_${S.cols}x${S.rows}_${+S.pitch.toFixed(2)}mm_h${+S.height.toFixed(1)}.stl`;
+  save_file(name, new Uint8Array(to_stl({ pos, tri: M.tri })));
+};
+document.getElementById('save').onclick = () => save_file('hex_vase_project.json', JSON.stringify({ app: 'hex-vase', v: 1, S }, null, 1));
+document.getElementById('load').onclick = () => document.getElementById('file').click();
+document.getElementById('file').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const v = JSON.parse(await f.text());
+    const s = v.S;
+    if (!s || typeof s.cells !== 'object' || !(s.rows > 0) || !(s.cols > 0) || !(s.pitch > 0)) throw 0;
+    const before = snap(); S = { ...defaults(), ...s }; sel.clear(); commit(before);
+  } catch (err) { note(t('load_bad')); }
+  e.target.value = '';
+};
+
+// ---------- 3D ----------
+let earcut_ok = false, three = null, timer3d = 0, fitted = '';
+function schedule3d() { clearTimeout(timer3d); timer3d = setTimeout(build3d, 120); }
+function build3d() {
+  if (!three) return;
+  const { THREE, scene, mesh, cam, ctl, render } = three;
+  const msg = document.getElementById('v3msg');
+  if (!M) { mesh.visible = false; msg.style.display = 'grid'; msg.textContent = last_res?.errs?.[0] ?? ''; render(); return; }
+  msg.style.display = 'none'; mesh.visible = true;
+  let geo = null;
+  if (ui.view === 'print') geo = print_geo(THREE);
+  if (!geo) {
+    const n = M.tri.length, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { const v = M.tri[i] * 3; pos[i * 3] = M.pos[v]; pos[i * 3 + 1] = M.pos[v + 1]; pos[i * 3 + 2] = M.pos[v + 2]; }
+    geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.computeVertexNormals();
+  }
+  geo.computeBoundingBox();
+  mesh.geometry.dispose(); mesh.geometry = geo;
+  const b = geo.boundingBox, c = new THREE.Vector3(); b.getCenter(c);
+  const sz = b.max.clone().sub(b.min), key = [sz.x, sz.y, sz.z].map((x) => x.toFixed(0)).join();
+  if (key !== fitted) {
+    fitted = key; const d = Math.max(sz.x, sz.y, sz.z) * 1.5;
+    ctl.target.copy(c); cam.position.set(c.x + d * 0.35, c.y - d * 0.9, c.z + d * 0.75); cam.near = d / 100; cam.far = d * 20; cam.updateProjectionMatrix(); ctl.update();
+    three.grid.position.set(c.x, c.y, -0.01);
+  }
+  render();
+}
+
+// printed result: floor + band of one line width inside the loop
+function print_geo(THREE) {
+  const C = window.ClipperLib; if (!C || !R?.poly) return null;
+  try {
+    const K = 1e4, co = new C.ClipperOffset(2, 0.25 * K);
+    co.AddPath(R.poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) })), C.JoinType.jtMiter, C.EndType.etClosedPolygon);
+    const inner = new C.Paths(); co.Execute(inner, -S.line * K);
+    const loop = R.poly.slice(); if (poly_area(loop) < 0) loop.reverse();
+    const shape = new THREE.Shape(loop.map(([x, y]) => new THREE.Vector2(x, y)));
+    for (const p of inner) { if (!C.Clipper.Orientation(p)) continue; shape.holes.push(new THREE.Path(p.map((q) => new THREE.Vector2(q.X / K, q.Y / K)).reverse())); }
+    const walls = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.01, S.height - S.base), bevelEnabled: false, curveSegments: 1 });
+    walls.translate(0, 0, S.base);
+    const rings = chain_rings(R.boundary).map((r) => r.map((v) => R.verts[v]));
+    const outer = rings.find((r) => poly_area(r) > 0);
+    const fs = new THREE.Shape(outer.map(([x, y]) => new THREE.Vector2(x, y)));
+    for (const h of rings.filter((r) => poly_area(r) < 0)) fs.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
+    const floor = new THREE.ExtrudeGeometry(fs, { depth: Math.max(0.01, S.base), bevelEnabled: false, curveSegments: 1 });
+    const a = walls.toNonIndexed(), b = floor.toNonIndexed();
+    const pa = a.attributes.position.array, pb = b.attributes.position.array, pos = new Float32Array(pa.length + pb.length);
+    pos.set(pa); pos.set(pb, pa.length);
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.computeVertexNormals();
+    walls.dispose(); floor.dispose(); a.dispose(); b.dispose();
+    return geo;
+  } catch (e) { return null; }
+}
+async function init3d() {
+  try {
+    const [THREE, oc] = await Promise.all([import('three'), import('three/addons/controls/OrbitControls.js')]);
+    const box = document.getElementById('v3');
+    const ren = new THREE.WebGLRenderer({ antialias: true, alpha: true }); ren.setPixelRatio(Math.min(2, devicePixelRatio));
+    box.prepend(ren.domElement);
+    const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(35, 1, 1, 5000); cam.up.set(0, 0, 1);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.6); dir.position.set(1, -2, 3); scene.add(dir);
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xe8742c, roughness: 0.55, metalness: 0, side: THREE.DoubleSide })); scene.add(mesh);
+    const grid = new THREE.GridHelper(400, 40, 0x8090a0, 0x8090a0); grid.rotation.x = Math.PI / 2; grid.material.opacity = 0.25; grid.material.transparent = true; scene.add(grid);
+    const ctl = new oc.OrbitControls(cam, ren.domElement);
+    const render = () => ren.render(scene, cam);
+    ctl.addEventListener('change', render);
+    const ro = new ResizeObserver(() => { const w = box.clientWidth, h = box.clientHeight; ren.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); render(); });
+    ro.observe(box);
+    three = { THREE, scene, mesh, cam, ctl, render, grid };
+    build3d();
+  } catch (e) { const m = document.getElementById('v3msg'); m.style.display = 'grid'; m.textContent = t('no3d'); }
+}
+
+// ---------- start ----------
+apply_toggles(); apply_lang(); update();
+import('earcut').then((m) => { earcut = m.default; earcut_ok = true; update(); }).catch(() => {});
+init3d();
+}
+</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","earcut":"https://cdn.jsdelivr.net/npm/earcut@3.2.4/src/earcut.js"}}</script>
+</body>
+</html>
