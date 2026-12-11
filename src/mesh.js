@@ -17,13 +17,45 @@ export function chain_rings(boundary) {
   return rings;
 }
 
+// Round the convex corners of the floor's outer ring like the wall corners above them.
+// corners: [{p, r}] from build_loop (corner_r). A wall corner lies within ~0.1 mm of its
+// outline corner; the same radius keeps the floor arc about gap/2 outside the wall arc.
+export function round_ring(pts, corners) {
+  if (!corners || !corners.length) return pts;
+  const n = pts.length, out = [];
+  let a2 = 0;
+  for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; a2 += p[0] * q[1] - q[0] * p[1]; }
+  for (let i = 0; i < n; i++) {
+    const P = pts[i], A = pts[(i + n - 1) % n], B = pts[(i + 1) % n];
+    const ax = A[0] - P[0], ay = A[1] - P[1], bx = B[0] - P[0], by = B[1] - P[1];
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    const cross = -ax * by + ay * bx;
+    const c = (a2 > 0 ? cross > 0 : cross < 0) ? corners.find((q) => Math.hypot(q.p[0] - P[0], q.p[1] - P[1]) < 0.5) : null;
+    if (!c || la < 1e-9 || lb < 1e-9) { out.push(P); continue; }
+    const ux = ax / la, uy = ay / la, vx = bx / lb, vy = by / lb;
+    const ang = Math.acos(Math.max(-1, Math.min(1, ux * vx + uy * vy))), turn = Math.PI - ang;
+    const t = Math.min(c.r * Math.tan(turn / 2), 0.45 * Math.min(la, lb)), rr = t / Math.tan(turn / 2);
+    if (t < 0.02) { out.push(P); continue; }
+    let mx = ux + vx, my = uy + vy; const ml = Math.hypot(mx, my); mx /= ml; my /= ml;
+    const d = rr / Math.sin(ang / 2), cx = P[0] + mx * d, cy = P[1] + my * d;
+    const a1 = Math.atan2(P[1] + uy * t - cy, P[0] + ux * t - cx);
+    let da = Math.atan2(P[1] + vy * t - cy, P[0] + vx * t - cx) - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    const k = Math.max(2, Math.ceil(turn / (Math.PI / 12)));
+    for (let j = 0; j <= k; j++) out.push([cx + rr * Math.cos(a1 + (da * j) / k), cy + rr * Math.sin(a1 + (da * j) / k)]);
+  }
+  return out;
+}
+
 const signed_area = (pts) => {
   let s = 0;
   for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; s += p[0] * q[1] - q[0] * p[1]; }
   return s / 2;
 };
 
-// res: output of build_loop; opts: height, base (mm)
+// res: output of build_loop (or build_loop_taper: res.poly_top is the loop at the top)
+// opts: height, base (mm), floor (outline)
 export function build_mesh(res, opts) {
   const { height, base } = opts;
   const pos = [];   // flat xyz
@@ -35,16 +67,16 @@ export function build_mesh(res, opts) {
   // the loop cells (hollow cells have a floor but are outside the loop).
   const fl = opts.floor ?? res;
   const rings = chain_rings(fl.boundary).map((r) => r.map((v) => fl.verts[v]));
-  const outer = rings.filter((r) => signed_area(r) > 0);
+  const outer = rings.filter((r) => signed_area(r) > 0).map((r) => round_ring(r, res.corner_r));
   const holes = rings.filter((r) => signed_area(r) < 0);
   if (outer.length !== 1) throw new Error('Outline must be one piece');
-  const loop = res.poly.slice();
-  if (signed_area(loop) < 0) loop.reverse();
+  const loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
+  if (signed_area(loop) < 0) { loop.reverse(); loop_top.reverse(); }
 
-  // vertex rings
+  // vertex rings (tapered walls: the loop at the top differs from the loop at the base)
   const o0 = add_ring(outer[0], 0), o1 = add_ring(outer[0], base);
   const h0 = holes.map((h) => add_ring(h, 0)), h1 = holes.map((h) => add_ring(h, base));
-  const l0 = add_ring(loop, base), l1 = add_ring(loop, height);
+  const l0 = add_ring(loop, base), l1 = add_ring(loop_top, height);
 
   // side walls between two rings with the same point order; outward for CCW ring
   const wall = (lo, hi, n) => {
@@ -84,7 +116,7 @@ export function build_mesh(res, opts) {
   // base top z=base: outline minus loop interior (loop and outline holes are holes), normal up
   cap([[o1, outer[0]], [l0, loop], ...holes.map((h, k) => [h1[k], h])], true);
   // top z=height: loop, normal up
-  cap([[l1, loop]], true);
+  cap([[l1, loop_top]], true);
 
   // drop zero-area triangles that no neighbour uses (earcut slivers between collinear points)
   const used = new Set();

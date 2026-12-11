@@ -14,6 +14,7 @@ A browser app that generates hexagonal desk organizers (honeycomb boxes, drawer 
   - **All double** – every inner wall is two fused lines; strongest, but with many 180° U-turns.
   The app shows the number of nozzle U-turns for each layout.
 - Rounded corners (default 1 mm) for a smoother nozzle path; the radius shrinks automatically where walls are thin.
+- Sloped outer walls: one angle for all sides, one angle per side, or from the top size of a box. Slits and necks keep their size up to the top. Up to 15° prints safely, 15–25° with a warning, over 25° is blocked.
 - Slicer check: the app offsets the perimeter with Clipper (as PrusaSlicer and Orca do) and blocks the export if the contour splits.
 - 2D nozzle path preview at true line width, 3D preview, STL export.
 - Share a project as a link (the whole layout is in the URL), save/load it as JSON, reset to defaults.

@@ -100,8 +100,11 @@ export function build_outline(params) {
 // The radius shrinks where the material is thin: a convex corner keeps at least
 // min_solid of solid along its bisector, a reflex corner keeps at least min_void of void.
 // allow(P, convex): false keeps the corner sharp.
-function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
-  const n = poly.length, out = [];
+// Phase 1: arc radius for each corner (0 = keep sharp).
+// radii.convex[i]: true for a convex corner.
+function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
+  const n = poly.length, radii = new Float64Array(n);
+  radii.convex = new Uint8Array(n);
   let area2 = 0;
   for (let i = 0; i < n; i++) { const p = poly[i], q = poly[(i + 1) % n]; area2 += p[0] * q[1] - q[0] * p[1]; }
   const ccw = area2 > 0;
@@ -134,26 +137,49 @@ function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
   };
   const min_turn = Math.PI / 18, max_turn = (Math.PI * 17) / 18; // 10 .. 170 degrees
   for (let i = 0; i < n; i++) {
-    const P = poly[i], A = poly[(i + n - 1) % n], B = poly[(i + 1) % n];
-    const ax = A[0] - P[0], ay = A[1] - P[1], bx = B[0] - P[0], by = B[1] - P[1];
-    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
-    if (la < 1e-9 || lb < 1e-9) { out.push(P); continue; }
-    const ux = ax / la, uy = ay / la, vx = bx / lb, vy = by / lb;
-    const ang = Math.acos(Math.max(-1, Math.min(1, ux * vx + uy * vy))); // angle between the two sides
-    const turn = Math.PI - ang;
-    if (turn < min_turn || turn > max_turn) { out.push(P); continue; }
-    const cross = -ax * by + ay * bx; // (P - A) x (B - P)
+    const c = corner(poly, i);
+    if (!c || c.turn < min_turn || c.turn > max_turn) continue;
+    const { P, ux, uy, vx, vy, la, lb, ang, turn, bx2, by2 } = c;
+    const cross = -ux * vy + uy * vx; // (P - A) x (B - P)
     const convex = ccw ? cross > 0 : cross < 0;
-    if (!allow(P, convex)) { out.push(P); continue; }
-    let bx2 = ux + vx, by2 = uy + vy; const bl = Math.hypot(bx2, by2); bx2 /= bl; by2 /= bl;
+    radii.convex[i] = convex ? 1 : 0;
+    if (!allow(P, convex)) continue;
     const k_depth = 1 / Math.sin(ang / 2) - 1; // depth of the arc on the bisector per unit radius
     let t = Math.min(r * Math.tan(turn / 2), 0.45 * Math.min(la, lb));
     let rr = t / Math.tan(turn / 2);
-    // thin material: limit the depth of the arc
-    const keep = convex ? min_solid : min_void;
+    // thin material: limit the depth of the arc. A thin strip that bends by a sharp angle
+    // needs more: the slicer offset pushes its inner corner in by (w/2)/sin(ang/2).
+    const keep = convex ? min_solid * Math.max(1, (1 + 1 / Math.max(0.2, Math.sin(ang / 2))) / (1 + 2 / Math.sqrt(3))) : min_void;
     const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
     if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
-    if (t < 0.02) { out.push(P); continue; }
+    if (t >= 0.02) radii[i] = rr;
+  }
+  return radii;
+}
+
+// corner geometry at poly[i] (null if a side has no length)
+function corner(poly, i) {
+  const n = poly.length, P = poly[i], A = poly[(i + n - 1) % n], B = poly[(i + 1) % n];
+  const ax = A[0] - P[0], ay = A[1] - P[1], bx = B[0] - P[0], by = B[1] - P[1];
+  const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+  if (la < 1e-9 || lb < 1e-9) return null;
+  const ux = ax / la, uy = ay / la, vx = bx / lb, vy = by / lb;
+  const ang = Math.acos(Math.max(-1, Math.min(1, ux * vx + uy * vy))); // angle between the two sides
+  let bx2 = ux + vx, by2 = uy + vy; const bl = Math.hypot(bx2, by2) || 1; bx2 /= bl; by2 /= bl;
+  return { P, ux, uy, vx, vy, la, lb, ang, turn: Math.PI - ang, bx2, by2 };
+}
+
+// arc segments for a corner: about 15 degrees each
+const arc_segs = (turn) => Math.max(2, Math.ceil(turn / (Math.PI / 12)));
+
+// Phase 2: replace each corner with radius > 0 by an arc of segs[i] segments.
+function fillet_apply(poly, radii, segs) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const c = radii[i] > 0 ? corner(poly, i) : null;
+    if (!c) { out.push(poly[i]); continue; }
+    const { P, ux, uy, vx, vy, ang, turn, bx2, by2 } = c, rr = radii[i];
+    const t = rr * Math.tan(turn / 2);
     const d = rr / Math.sin(ang / 2);
     const cx = P[0] + bx2 * d, cy = P[1] + by2 * d;
     const t1 = [P[0] + ux * t, P[1] + uy * t], t2 = [P[0] + vx * t, P[1] + vy * t];
@@ -161,10 +187,17 @@ function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
     let da = Math.atan2(t2[1] - cy, t2[0] - cx) - a1;
     while (da > Math.PI) da -= 2 * Math.PI;
     while (da < -Math.PI) da += 2 * Math.PI;
-    const k = Math.max(2, Math.ceil(turn / (Math.PI / 12))); // about 15 degrees per segment
+    const k = segs ? segs[i] : arc_segs(turn);
     for (let j = 0; j <= k; j++) out.push([cx + rr * Math.cos(a1 + (da * j) / k), cy + rr * Math.sin(a1 + (da * j) / k)]);
   }
   return out;
+}
+
+// log (optional): gets {p, r} for each rounded convex corner (the floor uses the same radius).
+function fillet_poly(poly, r, allow, min_solid, min_void, log = null) {
+  const radii = fillet_radii(poly, r, allow, min_solid, min_void);
+  if (log) radii.forEach((rr, i) => { if (rr > 0 && radii.convex[i]) log.push({ p: poly[i], r: rr }); });
+  return fillet_apply(poly, radii);
 }
 
 // ---------- main ----------
@@ -410,6 +443,19 @@ export function build_loop(params, opts = {}) {
           t = Math.max(t, (neck + gap) / s);
         }
       }
+      // Two single walls beyond the slit end make a void notch (outside or hollow cell).
+      // The slicer offset pushes a notch of angle a in by (w/2)/sin(a/2): a narrow notch
+      // (stretched cells) needs a longer neck. Scale it so that a = 120 deg keeps the old value.
+      const oth = inc[v].filter((it) => it.ei !== ei);
+      if (oth.length === 2 && oth.every((it) => edges[it.ei].kind === 'single')) {
+        const d = oth.map((it) => { const ex = verts[it.w][0] - verts[v][0], ey = verts[it.w][1] - verts[v][1], el = Math.hypot(ex, ey); return [ex / el, ey / el]; });
+        const bis = [d[0][0] + d[1][0], d[0][1] + d[1][1]];
+        if (bis[0] * ux + bis[1] * uy < 0) {
+          const a = Math.acos(Math.max(-1, Math.min(1, d[0][0] * d[1][0] + d[0][1] * d[1][1])));
+          const f = (1 + 1 / Math.max(0.2, Math.sin(a / 2))) / (1 + 2 / Math.sqrt(3));
+          t = Math.max(t, gap + neck * f);
+        }
+      }
     }
     if (t > L / 2 - gap) errors.push('too_small');
     for (const kk of [k, k2]) {
@@ -420,6 +466,8 @@ export function build_loop(params, opts = {}) {
 
   // ordered polygon
   let poly = [];
+  const corner_r = []; // rounded convex corners: the floor gets the same radius
+  let allow = null; // fillet rule (null: no fillets)
   if (t1.n >= 1) {
     const first = [...t1.loop_of.keys()][0] * 2;
     let k = first, guard = 0;
@@ -441,7 +489,6 @@ export function build_loop(params, opts = {}) {
       k = nk;
       if (++guard > 1e6) break;
     } while (k !== first);
-    poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7; });
     // round the corners (smoother nozzle path)
     if (opts.fillet > 0) {
       // a reflex corner bulges outward: keep it sharp near the outline (else it leaves the floor)
@@ -451,16 +498,79 @@ export function build_loop(params, opts = {}) {
         const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2));
         return Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy) < opts.fillet + gap;
       });
-      poly = fillet_poly(poly, opts.fillet, (P, convex) => convex || !near_outline(P), neck, gap);
-      // drop points closer than 1 µm to the previous one (arc joints)
-      poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-3; });
+      // outline vertices: convex if only one cell touches them (an outer corner of the organizer)
+      const touch = new Map();
+      for (const e of g.edges) for (const v of [e.a, e.b]) { if (!touch.has(v)) touch.set(v, new Set()); for (const f of [e.left, e.right]) if (f >= 0) touch.get(v).add(f); }
+      const outline_vid = [];
+      for (const e of edges) if (e.left < 0 || e.right < 0) outline_vid.push(e.a, e.b);
+      const corner_ok = (P) => {
+        // the loop corner next to an outline vertex (about 0.1 mm away)
+        for (const v of new Set(outline_vid)) if (Math.hypot(verts[v][0] - P[0], verts[v][1] - P[1]) < 0.3) return touch.get(v).size === 1;
+        return null;
+      };
+      // convex: round inside the organizer and at its outer corners, keep slit mouths and rib ends
+      // at the outline sharp (else the outer wall gets a notch and the floor shows in it).
+      // reflex: keep sharp near the outline (it would bulge outside the floor).
+      allow = (P, convex) => {
+        if (!convex) return !near_outline(P);
+        const c = corner_ok(P);
+        return c === null ? !near_outline(P) : c;
+      };
+    }
+    if (!opts.raw) {
+      poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7; });
+      if (allow) {
+        poly = fillet_poly(poly, opts.fillet, allow, neck, gap, corner_r);
+        // drop points closer than 1 µm to the previous one (arc joints)
+        poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-3; });
+      }
     }
   }
 
   // outline of all cells (for the base plate): boundary edges
   const boundary = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => (e.left >= 0 ? [e.a, e.b] : [e.b, e.a]));
 
-  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs };
+  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs, corner_r, allow, neck, gap };
+}
+
+// Tapered walls: a loop for the base layer and a loop for the top layer.
+// The top layer is the base layer scaled by (sx, sy) and moved by c. It is built
+// as a stretched grid, so slits keep their width (gap) and necks keep their
+// length at the top too. Both loops have the same points in the same order:
+// the mesh joins point i of the base with point i of the top by straight lines.
+// top: {sx, sy, c: [cx, cy]}. Result: build_loop result + poly_top.
+export function build_loop_taper(params, opts, top) {
+  const a = build_loop(params, { ...opts, raw: true });
+  const b = build_loop({ ...params, kx: (params.kx || 1) * top.sx, ky: (params.ky || 1) * top.sy }, { ...opts, raw: true });
+  const res = { ...a, errors: [...new Set([...a.errors, ...b.errors])] };
+  if (res.errors.length || a.loops !== 1 || b.loops !== 1) return res;
+  if (a.poly.length !== b.poly.length) { res.errors.push('taper_mismatch'); return res; }
+  let A = a.poly, B = b.poly;
+  // drop a point if it repeats the previous one in either layer
+  const pair_filter = (A, B, eps) => {
+    const n = A.length, keep = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + n - 1) % n;
+      if (Math.hypot(A[i][0] - A[j][0], A[i][1] - A[j][1]) > eps && Math.hypot(B[i][0] - B[j][0], B[i][1] - B[j][1]) > eps) keep.push(i);
+    }
+    return [keep.map((i) => A[i]), keep.map((i) => B[i])];
+  };
+  [A, B] = pair_filter(A, B, 1e-7);
+  res.corner_r = [];
+  if (a.allow) {
+    // the same corners get arcs in both layers: smaller radius of the two, more segments of the two
+    const ra = fillet_radii(A, opts.fillet, a.allow, a.neck, a.gap), rb = fillet_radii(B, opts.fillet, b.allow, b.neck, b.gap);
+    const rr = new Float64Array(A.length), segs = new Int32Array(A.length);
+    for (let i = 0; i < A.length; i++) {
+      rr[i] = Math.min(ra[i], rb[i]);
+      if (rr[i] > 0) segs[i] = Math.max(arc_segs(corner(A, i).turn), arc_segs(corner(B, i).turn));
+      if (rr[i] > 0 && ra.convex[i]) res.corner_r.push({ p: A[i], r: rr[i] });
+    }
+    [A, B] = pair_filter(fillet_apply(A, rr, segs), fillet_apply(B, rr, segs), 1e-3);
+  }
+  res.poly = A;
+  res.poly_top = B.map((p) => [p[0] + top.c[0], p[1] + top.c[1]]);
+  return res;
 }
 
 // ---------- no U-turns ----------
@@ -571,6 +681,38 @@ export function pick_no_uturns(params, opts = {}) {
   const out = new Set();
   cells.forEach((c, i) => { if (best[i]) out.add(c.r + ',' + c.c); });
   return out;
+}
+
+// ---------- taper ----------
+// Walls lean out (positive angle) or in (negative) as the layers rise.
+// Each side of the bounding box moves by z * tan(angle); points between move
+// proportionally, so the map is affine for each height and all walls stay straight.
+// bbox: [x0, x1, y0, y1] at z = 0; deg: {front, back, left, right} in degrees.
+// front = -y side (bottom row in the editor), back = +y, left = -x, right = +x.
+export function make_taper(bbox, deg) {
+  const [x0, x1, y0, y1] = bbox, W = x1 - x0, D = y1 - y0;
+  const rad = (a) => Math.tan(((a || 0) * Math.PI) / 180);
+  const tl = rad(deg.left), tr = rad(deg.right), tf = rad(deg.front), tb = rad(deg.back);
+  // shift of a point per mm of height
+  const slope = (p) => {
+    const u = W > 0 ? (p[0] - x0) / W : 0.5, v = D > 0 ? (p[1] - y0) / D : 0.5;
+    return [-tl + (tl + tr) * u, -tf + (tf + tb) * v];
+  };
+  const xf = (p, z) => { const s = slope(p); return [p[0] + s[0] * z, p[1] + s[1] * z]; };
+  const scale_at = (z) => [W > 0 ? 1 + (z * (tl + tr)) / W : 1, D > 0 ? 1 + (z * (tf + tb)) / D : 1];
+  // largest wall lean along a closed ring (degrees): |shift . outward normal|
+  const max_lean = (ring) => {
+    let m = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
+      if (L < 1e-9) continue;
+      const s = slope([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      m = Math.max(m, Math.abs((s[0] * dy - s[1] * dx) / L));
+    }
+    return (Math.atan(m) * 180) / Math.PI;
+  };
+  const active = !!(tl || tr || tf || tb);
+  return { xf, scale_at, max_lean, active };
 }
 
 // ---------- checks ----------
