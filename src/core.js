@@ -93,6 +93,80 @@ export function build_outline(params) {
   return { verts: g.verts, boundary };
 }
 
+// ---------- fillets ----------
+// Round the corners of a closed polygon with radius r (arc tangent to both sides).
+// Each fillet uses at most 45 % of the shorter side, so fillets never overlap.
+// Tiny sides (round slit ends) and near-straight or hairpin corners stay as they are.
+// The radius shrinks where the material is thin: a convex corner keeps at least
+// min_solid of solid along its bisector, a reflex corner keeps at least min_void of void.
+// allow(P, convex): false keeps the corner sharp.
+function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
+  const n = poly.length, out = [];
+  let area2 = 0;
+  for (let i = 0; i < n; i++) { const p = poly[i], q = poly[(i + 1) % n]; area2 += p[0] * q[1] - q[0] * p[1]; }
+  const ccw = area2 > 0;
+  // segment buckets for ray casts
+  const cs = 2, grid = new Map();
+  const cell_of = (x, y) => Math.floor(x / cs) + ',' + Math.floor(y / cs);
+  for (let j = 0; j < n; j++) {
+    const p = poly[j], q = poly[(j + 1) % n];
+    const x0 = Math.floor(Math.min(p[0], q[0]) / cs), x1 = Math.floor(Math.max(p[0], q[0]) / cs);
+    const y0 = Math.floor(Math.min(p[1], q[1]) / cs), y1 = Math.floor(Math.max(p[1], q[1]) / cs);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = x + ',' + y; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(j); }
+  }
+  // distance from P along (dx, dy) to the first polygon side (not the two sides at P), max L
+  const ray = (P, dx, dy, L, i) => {
+    const seen = new Set(); let best = L;
+    const x0 = Math.floor(Math.min(P[0], P[0] + dx * L) / cs), x1 = Math.floor(Math.max(P[0], P[0] + dx * L) / cs);
+    const y0 = Math.floor(Math.min(P[1], P[1] + dy * L) / cs), y1 = Math.floor(Math.max(P[1], P[1] + dy * L) / cs);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const j of grid.get(x + ',' + y) || []) {
+      if (seen.has(j) || j === i || j === (i + n - 1) % n) continue;
+      seen.add(j);
+      const p = poly[j], q = poly[(j + 1) % n], ex = q[0] - p[0], ey = q[1] - p[1];
+      const det = dx * ey - dy * ex;
+      if (Math.abs(det) < 1e-12) continue;
+      const wx = p[0] - P[0], wy = p[1] - P[1];
+      const t = (wx * ey - wy * ex) / det, u = (wx * dy - wy * dx) / det;
+      // small tolerance: the bisector often passes exactly through a vertex
+      if (t > 1e-9 && t < best && u >= -1e-6 && u <= 1 + 1e-6) best = t;
+    }
+    return best;
+  };
+  const min_turn = Math.PI / 18, max_turn = (Math.PI * 17) / 18; // 10 .. 170 degrees
+  for (let i = 0; i < n; i++) {
+    const P = poly[i], A = poly[(i + n - 1) % n], B = poly[(i + 1) % n];
+    const ax = A[0] - P[0], ay = A[1] - P[1], bx = B[0] - P[0], by = B[1] - P[1];
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la < 1e-9 || lb < 1e-9) { out.push(P); continue; }
+    const ux = ax / la, uy = ay / la, vx = bx / lb, vy = by / lb;
+    const ang = Math.acos(Math.max(-1, Math.min(1, ux * vx + uy * vy))); // angle between the two sides
+    const turn = Math.PI - ang;
+    if (turn < min_turn || turn > max_turn) { out.push(P); continue; }
+    const cross = -ax * by + ay * bx; // (P - A) x (B - P)
+    const convex = ccw ? cross > 0 : cross < 0;
+    if (!allow(P, convex)) { out.push(P); continue; }
+    let bx2 = ux + vx, by2 = uy + vy; const bl = Math.hypot(bx2, by2); bx2 /= bl; by2 /= bl;
+    const k_depth = 1 / Math.sin(ang / 2) - 1; // depth of the arc on the bisector per unit radius
+    let t = Math.min(r * Math.tan(turn / 2), 0.45 * Math.min(la, lb));
+    let rr = t / Math.tan(turn / 2);
+    // thin material: limit the depth of the arc
+    const keep = convex ? min_solid : min_void;
+    const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
+    if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
+    if (t < 0.02) { out.push(P); continue; }
+    const d = rr / Math.sin(ang / 2);
+    const cx = P[0] + bx2 * d, cy = P[1] + by2 * d;
+    const t1 = [P[0] + ux * t, P[1] + uy * t], t2 = [P[0] + vx * t, P[1] + vy * t];
+    const a1 = Math.atan2(t1[1] - cy, t1[0] - cx);
+    let da = Math.atan2(t2[1] - cy, t2[0] - cx) - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    const k = Math.max(2, Math.ceil(turn / (Math.PI / 12))); // about 15 degrees per segment
+    for (let j = 0; j <= k; j++) out.push([cx + rr * Math.cos(a1 + (da * j) / k), cy + rr * Math.sin(a1 + (da * j) / k)]);
+  }
+  return out;
+}
+
 // ---------- main ----------
 // Wall kinds:
 //   slit   solid | solid   two lanes, void between them (two fused lines)
@@ -102,7 +176,7 @@ export function build_outline(params) {
 // pass through). A void point pairs lanes around each solid arc, a solid point
 // around each void arc. A slit that ends at a solid point, or a rib that ends at a
 // void point, gets a 180-degree U-turn. More U-turns join separate loops.
-// opts: gap (slit width), neck, rib (rib width), topology_only
+// opts: gap (slit width), neck, rib (rib width), fillet (corner radius), topology_only
 export function build_loop(params, opts = {}) {
   const gap = opts.gap ?? 0.127;
   const neck = opts.neck ?? 1.0;
@@ -368,6 +442,19 @@ export function build_loop(params, opts = {}) {
       if (++guard > 1e6) break;
     } while (k !== first);
     poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7; });
+    // round the corners (smoother nozzle path)
+    if (opts.fillet > 0) {
+      // a reflex corner bulges outward: keep it sharp near the outline (else it leaves the floor)
+      const outline = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => [verts[e.a], verts[e.b]]);
+      const near_outline = (P) => outline.some(([A, B]) => {
+        const dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
+        const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2));
+        return Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy) < opts.fillet + gap;
+      });
+      poly = fillet_poly(poly, opts.fillet, (P, convex) => convex || !near_outline(P), neck, gap);
+      // drop points closer than 1 µm to the previous one (arc joints)
+      poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-3; });
+    }
   }
 
   // outline of all cells (for the base plate): boundary edges
