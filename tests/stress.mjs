@@ -70,7 +70,9 @@ for (let it = 0; it < N * 3; it++) {
     const [r, c] = k.split(',').map(Number);
     for (const [a, b] of nb(r, c)) if (hollow.has(a + ',' + b)) fails.push({ it, why: 'hollow cells touch ' + k });
   }
-  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25 });
+  // every second case with 1 mm corner fillets (the UI default)
+  const fillet = Math.floor(it / 3) % 2 ? 1.0 : 0;
+  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet });
   if (res.errors.length) {
     stat.rejected++;
     if (connected(all, byk)) fails.push({ it, light, why: 'rejected but cells connect: ' + res.errors.join(',') });
@@ -103,7 +105,7 @@ for (const [rows, cols, w, kx, ky] of [[1, 3, 0.45, 1, 1], [2, 4, 0.45, 1, 1], [
   for (const mode of ['light', 'no-uturn']) {
   const hollow = mode === 'light' ? pick_hollow(all) : pick_no_uturns({ pitch: 30, cells: all, kx, ky });
   const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
-  const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25 });
+  const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet: 1.0 });
   const tag = `${mode} ${rows}x${cols} w=${w}`;
   if (res.errors.length) { fails.push({ it: tag, why: res.errors.join(',') }); continue; }
   if (perimeters(res.poly, w) !== 1) fails.push({ it: tag, why: 'perimeter splits' });

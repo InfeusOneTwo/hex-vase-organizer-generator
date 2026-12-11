@@ -51,6 +51,11 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    Merged groups are always solid (all modes). Rib width = neck, wider than the line width.
    Free rib ends are flat, one `gap` from every other lane at the vertex (the region beyond is void);
    slit ends are round with a neck (the region beyond is solid).
+8. **Fillets** (`fillet_poly`, UI default 1 mm) round the loop corners after the loop is built.
+   The radius shrinks where material is thin: along the corner bisector a convex corner keeps
+   at least `neck` of solid, a reflex corner at least `gap` of void (ray cast with a small tolerance:
+   the bisector often passes exactly through a vertex). Reflex corners near the outline stay sharp
+   (they would bulge outside the floor). Stress-tested for radii 1–5 mm.
 
 ## Checks before a commit
 
