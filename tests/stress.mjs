@@ -3,12 +3,12 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { build_loop, self_intersections, pick_hollow, build_outline } from '../src/core.js';
+import { build_loop, self_intersections, pick_hollow, pick_no_uturns, build_outline } from '../src/core.js';
 import { build_mesh, check_manifold } from '../src/mesh.js';
 import { createRequire } from 'module';
 
 const C = createRequire(import.meta.url)('clipper-lib');
-const N = Number(process.env.CASES || 3000);
+const N = Number(process.env.CASES || 2000);
 let seed = 7;
 const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 const nb = (r, c) => (r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]])
@@ -56,17 +56,17 @@ const connected = (cells, byk) => {
   return sn.size === cells.length;
 };
 
-const stat = { ok: 0, rejected: 0, light_ok: 0, hollow_cells: 0 }, fails = [];
-for (let it = 0; it < N * 2; it++) {
-  // even runs: all walls double; odd runs: light walls (hollow cells)
-  const light = it % 2 === 1;
+const stat = { ok: 0, rejected: 0, light_ok: 0, nou_ok: 0, hollow_cells: 0, nou_uturns: 0 }, fails = [];
+for (let it = 0; it < N * 3; it++) {
+  // mode by run: 0 all walls double, 1 light walls, 2 no U-turns
+  const mode = it % 3, light = mode !== 0;
   const { cells: all, byk, pitch, kx, ky, w } = make_case();
   if (!all.length) continue;
-  const hollow = light ? pick_hollow(all) : new Set();
+  const hollow = mode === 1 ? pick_hollow(all) : mode === 2 ? pick_no_uturns({ pitch, cells: all, kx, ky }, { iters: 3000 }) : new Set();
   const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
   stat.hollow_cells += hollow.size;
-  // hollow cells never touch each other
-  for (const k of hollow) {
+  // light walls: hollow cells never touch each other
+  if (mode === 1) for (const k of hollow) {
     const [r, c] = k.split(',').map(Number);
     for (const [a, b] of nb(r, c)) if (hollow.has(a + ',' + b)) fails.push({ it, why: 'hollow cells touch ' + k });
   }
@@ -84,7 +84,8 @@ for (let it = 0; it < N * 2; it++) {
     const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4, floor }));
     if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
   } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
-  light ? stat.light_ok++ : stat.ok++;
+  if (mode === 2) stat.nou_uturns += res.uturns;
+  mode === 2 ? stat.nou_ok++ : light ? stat.light_ok++ : stat.ok++;
 }
 
 // regression: two cells of one group touch a third cell (degree-2 vertex)
@@ -99,15 +100,17 @@ for (let it = 0; it < N * 2; it++) {
 for (const [rows, cols, w, kx, ky] of [[1, 3, 0.45, 1, 1], [2, 4, 0.45, 1, 1], [2, 4, 1.0, 1, 0.9], [4, 5, 0.45, 1, 1], [3, 3, 0.8, 1, 1], [10, 12, 0.45, 1, 1], [8, 8, 1.0, 1, 1], [12, 6, 0.6, 1, 0.8], [6, 15, 0.8, 1, 1.25]]) {
   const all = [];
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) all.push({ r, c, group: null });
-  const hollow = pick_hollow(all);
+  for (const mode of ['light', 'no-uturn']) {
+  const hollow = mode === 'light' ? pick_hollow(all) : pick_no_uturns({ pitch: 30, cells: all, kx, ky });
   const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
   const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25 });
-  const tag = `light ${rows}x${cols} w=${w}`;
+  const tag = `${mode} ${rows}x${cols} w=${w}`;
   if (res.errors.length) { fails.push({ it: tag, why: res.errors.join(',') }); continue; }
   if (perimeters(res.poly, w) !== 1) fails.push({ it: tag, why: 'perimeter splits' });
   const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4, floor: build_outline({ pitch: 30, cells: all, kx, ky }) }));
   if (ch.bad_edges || ch.volume <= 0) fails.push({ it: tag, why: 'mesh not manifold' });
-  stat['big_' + rows + 'x' + cols] = hollow.size;
+  stat[mode + '_' + rows + 'x' + cols] = `${hollow.size} hollow, ${res.uturns} U`;
+  }
 }
 
 console.log(stat);

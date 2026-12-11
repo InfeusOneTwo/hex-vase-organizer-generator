@@ -94,40 +94,50 @@ export function build_outline(params) {
 }
 
 // ---------- main ----------
-// opts: gap (slit width, mm)
+// Wall kinds:
+//   slit   solid | solid   two lanes, void between them (two fused lines)
+//   single solid | void    one lane on the solid side (one line)
+//   rib    void | void     two lanes, solid strip between them (two fused lines)
+// Each vertex is a "void point" (slits pass through) or a "solid point" (ribs
+// pass through). A void point pairs lanes around each solid arc, a solid point
+// around each void arc. A slit that ends at a solid point, or a rib that ends at a
+// void point, gets a 180-degree U-turn. More U-turns join separate loops.
+// opts: gap (slit width), neck, rib (rib width), topology_only
 export function build_loop(params, opts = {}) {
   const gap = opts.gap ?? 0.127;
   const neck = opts.neck ?? 1.0;
+  const rib = opts.rib ?? neck;
   const errors = [];
   const { cells } = params;
   if (!cells.length) return { errors: ['no_cells'] };
 
-  // group = merged compartments; hollow cells are not solid
+  // compartment key per cell; hollow cells are void (outside the loop)
   const hollow = cells.map((c) => !!c.hollow);
-  const rib = opts.rib ?? neck; // rib width (must be wider than the line width)
-  const group_of = cells.map((c, i) => (hollow[i] ? 'h' + i : c.group == null ? 'solo' + i : 'g' + c.group));
+  const comp = cells.map((c, i) => (c.group == null ? 'c' + i : 'g' + c.group) + (hollow[i] ? 'v' : 's'));
   const solid = (f) => f >= 0 && !hollow[f];
 
   const g = build_graph(params);
-  // drop walls inside one group
-  const edges = g.edges.filter((e) => !(solid(e.left) && solid(e.right) && group_of[e.left] === group_of[e.right]));
   const verts = g.verts;
-  // rib edge: a hollow cell against the outside (or a removed cell)
+  // drop walls inside one compartment
+  const edges = g.edges.filter((e) => !(e.left >= 0 && e.right >= 0 && comp[e.left] === comp[e.right]));
   edges.forEach((e) => {
-    const hl = e.left >= 0 && hollow[e.left], hr = e.right >= 0 && hollow[e.right];
-    if (hl && hr) errors.push('hollow_touch');
-    e.rib_cell = hl && !solid(e.right) ? e.left : hr && !solid(e.left) ? e.right : -1;
+    const sl = solid(e.left), sr = solid(e.right);
+    e.kind = sl && sr ? 'slit' : sl || sr ? 'single' : 'rib';
+    // a rib against the outside (or a removed cell) lies inside its hollow cell
+    e.rib_in = e.kind === 'rib' && (e.left < 0 || e.right < 0) ? (e.left >= 0 ? e.left : e.right) : -1;
   });
+  const two_lanes = (ei) => edges[ei].kind !== 'single';
+  const has_lane = (ei, side) => {
+    const e = edges[ei];
+    return e.kind !== 'single' || solid(side === 0 ? e.left : e.right);
+  };
 
   // incident edges per vertex, sorted CCW by outgoing angle
   const inc = verts.map(() => []);
   edges.forEach((e, ei) => {
     for (const [v, w] of [[e.a, e.b], [e.b, e.a]]) {
       const ang = Math.atan2(verts[w][1] - verts[v][1], verts[w][0] - verts[v][0]);
-      // faces relative to outgoing direction v->w
-      const left = v === e.a ? e.left : e.right;
-      const right = v === e.a ? e.right : e.left;
-      inc[v].push({ ei, w, ang, left, right });
+      inc[v].push({ ei, w, ang });
     }
   });
   inc.forEach((l) => l.sort((p, q) => p.ang - q.ang));
@@ -141,50 +151,49 @@ export function build_loop(params, opts = {}) {
     if (roots.size > 1) errors.push('island');
   }
 
-  // lanes: id = ei*2 + side (0 = left of a->b, 1 = right).
-  // A lane exists on the side of a solid cell, and on both sides of a rib.
-  // lane_group: key for corner pairing, or null if there is no lane.
-  const lane_group = (ei, side) => {
-    const e = edges[ei];
-    if (e.rib_cell >= 0) return 'r' + e.rib_cell;
-    const f = side === 0 ? e.left : e.right;
-    return solid(f) ? group_of[f] : null;
-  };
-  const is_rib = (ei) => edges[ei].rib_cell >= 0;
-  // lane-end key: lane*2 + (0 at a, 1 at b)
+  // lanes: id = ei*2 + side (0 = left of a->b, 1 = right); lane-end key: lane*2 + (0 at a, 1 at b)
   const end_key = (lane, v) => lane * 2 + (v === edges[lane >> 1].a ? 0 : 1);
-  // side of edge ei that is "left/right" of outgoing direction from v
+  const vert_of_end = (k) => { const e = edges[k >> 2]; return (k & 1) === 0 ? e.a : e.b; };
   const side_of = (ei, v, rel) => {
     const at_a = v === edges[ei].a;
     if (rel === 'left') return at_a ? 0 : 1;
     return at_a ? 1 : 0;
   };
 
-  // per vertex: cyclic list of lane ends
+  // per vertex: lane ends in CCW order; solid_ccw: solid material lies CCW of this end
   const ring = verts.map((_, v) => {
     const out = [];
     for (const it of inc[v]) {
+      const rib_edge = edges[it.ei].kind === 'rib';
       for (const rel of ['right', 'left']) {
-        const side = side_of(it.ei, v, rel), grp = lane_group(it.ei, side);
-        if (grp !== null) out.push({ ei: it.ei, lane: it.ei * 2 + side, grp });
+        const side = side_of(it.ei, v, rel);
+        if (!has_lane(it.ei, side)) continue;
+        out.push({ ei: it.ei, lane: it.ei * 2 + side, solid_ccw: rib_edge ? rel === 'right' : rel === 'left' });
       }
     }
     return out;
   });
 
-  // default pairing: corners (consecutive ends with the same group, across edges);
-  // a rib that meets a solid cell ends with a U-turn
+  // vertex type: void point unless more ribs than slits end here
+  let conflicts = 0;
+  const vtype = verts.map((_, v) => {
+    let ns = 0, nr = 0;
+    for (const it of inc[v]) { const k = edges[it.ei].kind; if (k === 'slit') ns++; else if (k === 'rib') nr++; }
+    if (ns && nr) conflicts++;
+    return nr > ns ? 'solid' : 'void';
+  });
+
   const pair = new Map();
   const link = (k1, k2) => { pair.set(k1, k2); pair.set(k2, k1); };
   ring.forEach((lst, v) => {
     const n = lst.length;
+    if (!n) return;
+    const want = vtype[v] === 'void'; // void point: pair around solid arcs
     for (let i = 0; i < n; i++) {
       const a = lst[i], b = lst[(i + 1) % n];
-      if (a.ei !== b.ei && a.grp === b.grp) link(end_key(a.lane, v), end_key(b.lane, v));
-    }
-    for (let i = 0; i < n; i++) {
-      const a = lst[i], b = lst[(i + 1) % n];
-      if (a.ei === b.ei && n > 1 && !pair.has(end_key(a.lane, v)) && !pair.has(end_key(b.lane, v))) link(end_key(a.lane, v), end_key(b.lane, v));
+      if (a.solid_ccw !== want) continue;
+      if (b.solid_ccw === want) { errors.push('internal'); continue; }
+      link(end_key(a.lane, v), end_key(b.lane, v));
     }
   });
 
@@ -193,13 +202,12 @@ export function build_loop(params, opts = {}) {
     const loop_of = new Map(); // lane -> loop id
     let n = 0;
     for (let lane = 0; lane < edges.length * 2; lane++) {
-      if (lane_group(lane >> 1, lane & 1) === null || loop_of.has(lane)) continue;
-      let cur = lane, start_end = lane * 2; // start at a
+      if (!has_lane(lane >> 1, lane & 1) || loop_of.has(lane)) continue;
+      let cur = lane, start_end = lane * 2;
       let guard = 0;
       while (!loop_of.has(cur)) {
         loop_of.set(cur, n);
-        const other_end = start_end ^ 1;
-        const nxt = pair.get(other_end);
+        const nxt = pair.get(start_end ^ 1);
         if (nxt === undefined) { errors.push('internal'); return { loop_of, n: -1 }; }
         cur = nxt >> 1; start_end = nxt;
         if (++guard > 1e6) break;
@@ -208,84 +216,68 @@ export function build_loop(params, opts = {}) {
     }
     return { loop_of, n };
   };
-
   const t0 = trace();
   if (t0.n < 0) return { errors };
-  // one loop per solid compartment (plus one per rib chain)
-  {
-    const solid_loops = new Set();
-    for (const [lane, id] of t0.loop_of) if (!is_rib(lane >> 1)) solid_loops.add(id);
-    const groups = new Set(group_of.filter((_, i) => !hollow[i]));
-    if (solid_loops.size !== groups.size) errors.push('island');
-  }
 
-  // merge loops along a spanning tree; one switch per vertex
+  // join loops along a spanning tree; one switch per vertex
   const uf = make_uf(t0.n);
   const used = new Set();
   const merges = [];
-  // rib attach at v: rib U-turn (k1, k2) between a solid corner (p, q) -> (p, k1), (k2, q)
-  const rib_attach = (v, ei, allow) => {
-    if (used.has(v)) return false;
+  const at = (v, ei) => {
     const lst = ring[v], n = lst.length;
     const i = lst.findIndex((x) => x.ei === ei);
-    if (i < 0 || lst[(i + 1) % n].ei !== ei) return false;
-    const k1 = end_key(lst[i].lane, v), k2 = end_key(lst[(i + 1) % n].lane, v);
-    if (pair.get(k1) !== k2) return false;
-    const p = end_key(lst[(i + n - 1) % n].lane, v), q = end_key(lst[(i + 2) % n].lane, v);
+    if (i < 0 || n < 3 || lst[(i + 1) % n].ei !== ei) return null;
+    return { lst, n, i, k1: end_key(lst[i].lane, v), k2: end_key(lst[(i + 1) % n].lane, v) };
+  };
+  // uncut: a U-turn becomes a pass-through (removes a U-turn)
+  const uncut = (v, ei) => {
+    if (used.has(v)) return false;
+    const x = at(v, ei); if (!x || pair.get(x.k1) !== x.k2) return false;
+    const p = end_key(x.lst[(x.i + x.n - 1) % x.n].lane, v), q = end_key(x.lst[(x.i + 2) % x.n].lane, v);
     if (pair.get(p) !== q) return false;
-    const la = t0.loop_of.get(lst[i].lane), lb = t0.loop_of.get(lst[(i + n - 1) % n].lane);
-    if (uf.find(la) === uf.find(lb) || !allow(la)) return false;
-    link(p, k1); link(k2, q);
-    used.add(v); uf.unite(la, lb); merges.push({ ei, v, rib: true });
+    const la = t0.loop_of.get(x.lst[x.i].lane), lb = t0.loop_of.get(x.lst[(x.i + x.n - 1) % x.n].lane);
+    if (uf.find(la) === uf.find(lb)) return false;
+    link(p, x.k1); link(x.k2, q); used.add(v); uf.unite(la, lb); merges.push({ ei, v, uncut: true });
     return true;
   };
-  const rib_edges = edges.map((e, ei) => ei).filter(is_rib);
-  // A) attach each rib chain at one end
-  const attached = new Set();
-  for (const ei of rib_edges) for (const v of [edges[ei].a, edges[ei].b]) {
-    const id = t0.loop_of.get(ei * 2);
-    if (rib_attach(v, ei, () => !attached.has(id))) attached.add(id);
-  }
-  // B) slit merges between solid loops
-  // order: internal edges, sorted by y then x of midpoint (stable look)
-  const internal = edges.map((e, ei) => ei).filter((ei) => solid(edges[ei].left) && solid(edges[ei].right));
-  internal.sort((p, q) => {
-    const mp = (ei) => [(verts[edges[ei].a][0] + verts[edges[ei].b][0]) / 2, (verts[edges[ei].a][1] + verts[edges[ei].b][1]) / 2];
-    const [px, py] = mp(p), [qx, qy] = mp(q);
-    return Math.abs(py - qy) > 1e-6 ? qy - py : px - qx;
-  });
-  for (const ei of internal) {
-    const la = t0.loop_of.get(ei * 2), lb = t0.loop_of.get(ei * 2 + 1);
-    if (uf.find(la) === uf.find(lb)) continue;
-    for (const v of [edges[ei].a, edges[ei].b]) {
-      if (used.has(v)) continue;
-      const lst = ring[v], n = lst.length;
-      const i = lst.findIndex((x) => x.ei === ei);
-      if (i < 0 || lst[(i + 1) % n].ei !== ei) continue;
-      const e_r = lst[i], e_l = lst[(i + 1) % n];
-      const k_r = end_key(e_r.lane, v), k_l = end_key(e_l.lane, v);
-      const p_r = pair.get(k_r), p_l = pair.get(k_l);
-      if (p_r === undefined || p_l === undefined) continue;
-      link(k_r, k_l); link(p_r, p_l);
-      used.add(v); uf.unite(la, lb); merges.push({ ei, v }); break;
-    }
-  }
-  // C) a rib may also join two parts (rib attached at both ends)
-  for (const ei of rib_edges) for (const v of [edges[ei].a, edges[ei].b]) rib_attach(v, ei, () => true);
+  // cut: a pass-through becomes a U-turn (adds a U-turn; two if the partners
+  // also belong to one wall, so "clean" cuts are tried first)
+  const cut = (v, ei, clean) => {
+    if (used.has(v)) return false;
+    const x = at(v, ei); if (!x || pair.get(x.k1) === x.k2) return false;
+    const p1 = pair.get(x.k1), p2 = pair.get(x.k2);
+    if (p1 === undefined || p2 === undefined) return false;
+    if (clean && (p1 >> 2) === (p2 >> 2)) return false;
+    const la = t0.loop_of.get(x.lst[x.i].lane), lb = t0.loop_of.get(x.lst[(x.i + 1) % x.n].lane);
+    if (uf.find(la) === uf.find(lb)) return false;
+    link(x.k1, x.k2); link(p1, p2); used.add(v); uf.unite(la, lb); merges.push({ ei, v, cut: true });
+    return true;
+  };
+  const doubles = edges.map((e, ei) => ei).filter(two_lanes);
+  const mid_y = (ei) => (verts[edges[ei].a][1] + verts[edges[ei].b][1]) / 2;
+  const mid_x = (ei) => (verts[edges[ei].a][0] + verts[edges[ei].b][0]) / 2;
+  doubles.sort((p, q) => (edges[p].kind === edges[q].kind ? 0 : edges[p].kind === 'slit' ? -1 : 1) || (Math.abs(mid_y(p) - mid_y(q)) > 1e-6 ? mid_y(q) - mid_y(p) : mid_x(p) - mid_x(q)));
+  for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) uncut(v, ei);
+  for (const clean of [true, false]) for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) if (cut(v, ei, clean)) break;
 
   const t1 = trace();
   if (t1.n !== 1) errors.push('multi_loops');
+  // U-turns: lane ends paired with the other lane of the same wall
+  let uturns = 0;
+  for (const [k, k2] of pair) if (k < k2 && (k >> 2) === (k2 >> 2)) uturns++;
+  const ribs = edges.filter((e) => e.kind === 'rib').length;
+  if (opts.topology_only) return { errors: [...new Set(errors)], loops: t1.n, uturns, conflicts, ribs };
 
   // ---------- geometry ----------
   const h = gap / 2;
   // signed offset of a lane from its wall line, along the left normal of a->b
   const lane_off = (lane) => {
-    const e = edges[lane >> 1], side = lane & 1;
-    if (e.rib_cell < 0) return side === 0 ? h : -h;
-    // rib: both lanes inside the hollow cell; outer lane at h, inner lane at h + rib
-    const sh = e.left === e.rib_cell ? 1 : -1;
+    const e = edges[lane >> 1], side = lane & 1, sgn = side === 0 ? 1 : -1;
+    if (e.kind !== 'rib') return sgn * h;
+    if (e.rib_in < 0) return sgn * (rib / 2); // between two hollow cells: centred
+    const sh = e.left === e.rib_in ? 1 : -1; // inside the hollow cell
     const f = side === 0 ? e.left : e.right;
-    return sh * (f === e.rib_cell ? h + rib : h);
+    return sh * (f === e.rib_in ? h + rib : h);
   };
   const line_at = (ei, off) => {
     const e = edges[ei], A = verts[e.a], B = verts[e.b];
@@ -301,7 +293,6 @@ export function build_loop(params, opts = {}) {
     const t = (rx * l2.d[1] - ry * l2.d[0]) / det;
     return [l1.p[0] + l1.d[0] * t, l1.p[1] + l1.d[1] * t];
   };
-  const vert_of_end = (k) => { const e = edges[k >> 2]; return (k & 1) === 0 ? e.a : e.b; };
   const end_point = new Map();
   for (const [k, k2] of pair) {
     if (end_point.has(k)) continue;
@@ -309,36 +300,35 @@ export function build_loop(params, opts = {}) {
     if ((l1 >> 1) !== (l2 >> 1)) {
       const P = intersect(lane_line(l1), lane_line(l2)) ?? verts[v];
       end_point.set(k, P); end_point.set(k2, P);
-    } else if (is_rib(l1 >> 1)) {
-      // free rib end: flat end at a slit distance (gap) from the next wall of the hollow cell
-      const ei = l1 >> 1, e = edges[ei], hc = e.rib_cell;
-      const nb = inc[v].find((it) => it.ei !== ei && (it.left === hc || it.right === hc));
-      let ok = false;
-      if (nb) {
-        const ne = edges[nb.ei];
-        const L2 = line_at(nb.ei, ne.left === hc ? h : -h);
-        const P1 = intersect(lane_line(l1), L2), P2 = intersect(lane_line(l2), L2);
-        if (P1 && P2) { end_point.set(k, P1); end_point.set(k2, P2); ok = true; }
+      continue;
+    }
+    const ei = l1 >> 1, e = edges[ei];
+    const w = v === e.a ? e.b : e.a;
+    const dx = verts[w][0] - verts[v][0], dy = verts[w][1] - verts[v][1], L = Math.hypot(dx, dy);
+    const ux = dx / L, uy = dy / L;
+    let t = gap;
+    if (e.kind === 'rib') {
+      // free rib end: flat end, one slit (gap) away from every other lane at v
+      for (const it of ring[v]) {
+        if (it.ei === ei) continue;
+        const ol = lane_line(it.lane);
+        const s = Math.max(0.3, Math.abs(ux * ol.d[1] - uy * ol.d[0]));
+        for (const ln of [l1, l2]) {
+          const P = intersect(lane_line(ln), ol);
+          if (!P) continue;
+          const proj = (P[0] - verts[v][0]) * ux + (P[1] - verts[v][1]) * uy;
+          if (proj < L / 2) t = Math.max(t, proj + gap / s);
+        }
       }
-      if (!ok) { errors.push('internal'); end_point.set(k, verts[v]); end_point.set(k2, verts[v]); }
     } else {
-      // U-turn: clip both lanes behind the bridge point at v
-      const ei = l1 >> 1, e = edges[ei];
-      const w = v === e.a ? e.b : e.a;
-      const dx = verts[w][0] - verts[v][0], dy = verts[w][1] - verts[v][1], L = Math.hypot(dx, dy);
-      const ux = dx / L, uy = dy / L;
-      // neck: solid bridge between this slit end and every other wall at v.
+      // slit end: solid neck between this slit end and every other wall at v.
       // It must be wider than the slicer line width, else the perimeter splits.
-      let t = gap;
       for (const it of inc[v]) {
         if (it.ei === ei) continue;
         const ex = verts[it.w][0] - verts[v][0], ey = verts[it.w][1] - verts[v][1], el = Math.hypot(ex, ey);
         const cos = (ux * ex + uy * ey) / el, sin_t = Math.abs(ux * ey - uy * ex) / el;
-        const both_lanes = lane_group(it.ei, 0) !== null && lane_group(it.ei, 1) !== null;
-        const k0 = end_key(it.ei * 2, v), k1 = end_key(it.ei * 2 + 1, v);
-        const other_uturn = both_lanes && pair.get(k0) === k1;
+        const other_uturn = two_lanes(it.ei) && pair.get(end_key(it.ei * 2, v)) === end_key(it.ei * 2 + 1, v);
         if (other_uturn) {
-          // both walls end here: distance between the two ends
           const half = Math.sqrt(Math.max(0, (1 - cos) / 2)); // sin(theta/2)
           t = Math.max(t, (neck + gap) / (2 * Math.max(0.3, half)));
         } else {
@@ -346,33 +336,32 @@ export function build_loop(params, opts = {}) {
           t = Math.max(t, (neck + gap) / s);
         }
       }
-      if (t > L / 2 - gap) errors.push('too_small');
-      for (const kk of [k, k2]) {
-        const o = lane_line(kk >> 1).o;
-        end_point.set(kk, [verts[v][0] + ux * t + o[0], verts[v][1] + uy * t + o[1]]);
-      }
+    }
+    if (t > L / 2 - gap) errors.push('too_small');
+    for (const kk of [k, k2]) {
+      const o = lane_line(kk >> 1).o;
+      end_point.set(kk, [verts[v][0] + ux * t + o[0], verts[v][1] + uy * t + o[1]]);
     }
   }
 
   // ordered polygon
   let poly = [];
   if (t1.n >= 1) {
-    let lane = [...t1.loop_of.keys()][0];
-    let k = lane * 2; const first = k;
-    let guard = 0;
+    const first = [...t1.loop_of.keys()][0] * 2;
+    let k = first, guard = 0;
     do {
       const A = end_point.get(k ^ 1);
       poly.push(end_point.get(k), A);
       const nk = pair.get(k ^ 1);
-      if ((nk >> 2) === (k >> 2) && !is_rib(k >> 2)) {
-        // U-turn: round slit end (a square end grows diagonally in the slicer offset)
+      if ((nk >> 2) === (k >> 2) && edges[k >> 2].kind === 'slit') {
+        // round slit end (a square end grows diagonally in the slicer offset)
         const B = end_point.get(nk), v = vert_of_end(nk);
         const cx = (A[0] + B[0]) / 2, cy = (A[1] + B[1]) / 2;
-        let dx = verts[v][0] - cx, dy = verts[v][1] - cy; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+        let ddx = verts[v][0] - cx, ddy = verts[v][1] - cy; const dl = Math.hypot(ddx, ddy) || 1; ddx /= dl; ddy /= dl;
         const ax = A[0] - cx, ay = A[1] - cy, r = Math.hypot(ax, ay);
         for (let i = 1; i < 8; i++) {
           const f = (Math.PI * i) / 8;
-          poly.push([cx + Math.cos(f) * ax + Math.sin(f) * r * dx, cy + Math.cos(f) * ay + Math.sin(f) * r * dy]);
+          poly.push([cx + Math.cos(f) * ax + Math.sin(f) * r * ddx, cy + Math.cos(f) * ay + Math.sin(f) * r * ddy]);
         }
       }
       k = nk;
@@ -384,7 +373,117 @@ export function build_loop(params, opts = {}) {
   // outline of all cells (for the base plate): boundary edges
   const boundary = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => (e.left >= 0 ? [e.a, e.b] : [e.b, e.a]));
 
-  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, group_of, ribs: rib_edges.length };
+  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs };
+}
+
+// ---------- no U-turns ----------
+// Fast U-turn estimate for a hollow assignment, without geometry.
+// Solid material = solid compartments + ribs. Its pieces form a graph H:
+// nodes = solid compartments and solid-point vertices; edges = ribs and
+// "compartment touches a solid point". Loops = components + independent cycles.
+// U-turns = loops - 1 + vertices where a slit and a rib meet.
+function make_estimator(params) {
+  const cells = params.cells, n = cells.length;
+  const g = build_graph(params);
+  const nv = g.verts.length, ne = g.edges.length;
+  // flat arrays (the estimate runs many thousand times)
+  const ea = new Int32Array(ne), eb = new Int32Array(ne), el = new Int32Array(ne), er = new Int32Array(ne);
+  g.edges.forEach((e, i) => { ea[i] = e.a; eb[i] = e.b; el[i] = e.left; er[i] = e.right; });
+  const ve_start = new Int32Array(nv + 1), ve = new Int32Array(ne * 2);
+  for (let i = 0; i < ne; i++) { ve_start[ea[i] + 1]++; ve_start[eb[i] + 1]++; }
+  for (let v = 0; v < nv; v++) ve_start[v + 1] += ve_start[v];
+  { const fill = ve_start.slice(0, nv); for (let i = 0; i < ne; i++) { ve[fill[ea[i]]++] = i; ve[fill[eb[i]]++] = i; } }
+  const vf_start = new Int32Array(nv + 1), vf_list = [];
+  for (let v = 0; v < nv; v++) {
+    const f = new Set();
+    for (let j = ve_start[v]; j < ve_start[v + 1]; j++) { const i = ve[j]; if (el[i] >= 0) f.add(el[i]); if (er[i] >= 0) f.add(er[i]); }
+    vf_list.push(...f); vf_start[v + 1] = vf_list.length;
+  }
+  const vf = Int32Array.from(vf_list);
+  // group id per cell (ungrouped cells get their own id); compartment = first cell of the group
+  const gid = new Int32Array(n), comp = new Int32Array(n);
+  { const first = new Map(); cells.forEach((c, i) => { const k = c.group == null ? 'c' + i : 'g' + c.group; if (!first.has(k)) first.set(k, i); comp[i] = first.get(k); gid[i] = comp[i]; }); }
+  const ek = new Uint8Array(ne), vsolid = new Uint8Array(nv);
+  const total = n + nv + ne, parent = new Int32Array(total), used = new Uint8Array(total);
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  return (hol) => {
+    let singles = 0, conflicts = 0;
+    for (let i = 0; i < ne; i++) {
+      const a = el[i], b = er[i];
+      if (a >= 0 && b >= 0 && hol[a] === hol[b] && gid[a] === gid[b]) { ek[i] = 0; continue; }
+      const sl = a >= 0 && !hol[a], sr = b >= 0 && !hol[b];
+      ek[i] = sl && sr ? 1 : sl || sr ? 2 : 3; // 1 slit, 2 single, 3 rib
+      if (ek[i] === 2) singles++;
+    }
+    for (let v = 0; v < nv; v++) {
+      let ns = 0, nr = 0;
+      for (let j = ve_start[v]; j < ve_start[v + 1]; j++) { const k = ek[ve[j]]; if (k === 1) ns++; else if (k === 3) nr++; }
+      if (ns && nr) conflicts++;
+      vsolid[v] = nr > ns ? 1 : 0;
+    }
+    for (let x = 0; x < total; x++) { parent[x] = x; used[x] = 0; }
+    let N = 0, E = 0;
+    for (let i = 0; i < n; i++) if (!hol[i] && !used[comp[i]]) { used[comp[i]] = 1; N++; }
+    for (let v = 0; v < nv; v++) {
+      if (!vsolid[v]) continue;
+      const x = n + v; used[x] = 1; N++;
+      for (let j = vf_start[v]; j < vf_start[v + 1]; j++) {
+        const f = vf[j];
+        if (hol[f]) continue;
+        const ra = find(x), rb = find(comp[f]); if (ra !== rb) parent[ra] = rb; E++;
+      }
+    }
+    for (let i = 0; i < ne; i++) {
+      if (ek[i] !== 3) continue;
+      const sa = vsolid[ea[i]], sb = vsolid[eb[i]];
+      if (sa && sb) { const ra = find(n + ea[i]), rb = find(n + eb[i]); if (ra !== rb) parent[ra] = rb; E++; }
+      else if (!sa && !sb) { used[n + nv + i] = 1; N++; } // rib with two free ends: own piece
+    }
+    let C = 0;
+    for (let x = 0; x < total; x++) if (used[x] && find(x) === x) C++;
+    return { uturns: C + (E - N + C) - 1 + conflicts, singles };
+  };
+}
+
+// No U-turns: pick hollow cells so that the solid material is one tree
+// (like the original model). Merged groups stay solid. Simulated annealing on
+// the fast estimate; ties go to more single-line walls (less plastic).
+// Deterministic (fixed seed). Returns a Set of "r,c" keys of hollow cells.
+export function pick_no_uturns(params, opts = {}) {
+  const cells = params.cells, n = cells.length;
+  if (!n) return new Set();
+  const est = make_estimator(params);
+  const free = [];
+  cells.forEach((c, i) => { if (c.group == null) free.push(i); });
+  const score = (h) => { const r = est(h); return r.uturns * 1000 - r.singles; };
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  // starts: all solid, both row parities, every third cell
+  const starts = [];
+  starts.push(new Uint8Array(n));
+  for (const par of [0, 1]) { const h = new Uint8Array(n); for (const i of free) h[i] = (cells[i].r & 1) === par ? 1 : 0; starts.push(h); }
+  { const h = new Uint8Array(n); const hs = pick_hollow(cells); cells.forEach((c, i) => { if (hs.has(c.r + ',' + c.c)) h[i] = 1; }); starts.push(h); }
+  let best = starts[0], best_s = score(best);
+  for (const h of starts) { const s = score(h); if (s < best_s) { best = h; best_s = s; } }
+  if (free.length) {
+    const iters = opts.iters ?? Math.min(30000, 4000 + free.length * 250);
+    let cur = best.slice(), cur_s = best_s, since = 0;
+    for (let it = 0; it < iters; it++) {
+      // stop early when there are no U-turns and nothing better came for a while
+      if (++since > 2500 + free.length * 20 && best_s < 0) break;
+      const temp = 1500 * (1 - it / iters) + 1;
+      const i = free[Math.floor(rnd() * free.length)];
+      cur[i] ^= 1;
+      const s = score(cur);
+      if (s <= cur_s || rnd() < Math.exp((cur_s - s) / temp)) {
+        cur_s = s;
+        if (s < best_s) { best = cur.slice(); best_s = s; since = 0; }
+      } else cur[i] ^= 1;
+    }
+  }
+  const out = new Set();
+  cells.forEach((c, i) => { if (best[i]) out.add(c.r + ',' + c.c); });
+  return out;
 }
 
 // ---------- checks ----------
