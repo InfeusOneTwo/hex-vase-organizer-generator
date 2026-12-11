@@ -100,7 +100,8 @@ export function build_outline(params) {
 // The radius shrinks where the material is thin: a convex corner keeps at least
 // min_solid of solid along its bisector, a reflex corner keeps at least min_void of void.
 // allow(P, convex): false keeps the corner sharp.
-function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
+// log (optional): gets {p, r} for each rounded convex corner (the floor uses the same radius).
+function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0, log = null) {
   const n = poly.length, out = [];
   let area2 = 0;
   for (let i = 0; i < n; i++) { const p = poly[i], q = poly[(i + 1) % n]; area2 += p[0] * q[1] - q[0] * p[1]; }
@@ -161,6 +162,7 @@ function fillet_poly(poly, r, allow = () => true, min_solid = 0, min_void = 0) {
     let da = Math.atan2(t2[1] - cy, t2[0] - cx) - a1;
     while (da > Math.PI) da -= 2 * Math.PI;
     while (da < -Math.PI) da += 2 * Math.PI;
+    if (log && convex) log.push({ p: P, r: rr });
     const k = Math.max(2, Math.ceil(turn / (Math.PI / 12))); // about 15 degrees per segment
     for (let j = 0; j <= k; j++) out.push([cx + rr * Math.cos(a1 + (da * j) / k), cy + rr * Math.sin(a1 + (da * j) / k)]);
   }
@@ -420,6 +422,7 @@ export function build_loop(params, opts = {}) {
 
   // ordered polygon
   let poly = [];
+  const corner_r = []; // rounded convex corners: the floor gets the same radius
   if (t1.n >= 1) {
     const first = [...t1.loop_of.keys()][0] * 2;
     let k = first, guard = 0;
@@ -451,7 +454,26 @@ export function build_loop(params, opts = {}) {
         const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2));
         return Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy) < opts.fillet + gap;
       });
-      poly = fillet_poly(poly, opts.fillet, (P, convex) => convex || !near_outline(P), neck, gap);
+      // outline vertices: convex if only one cell touches them (an outer corner of the organizer)
+      const touch = new Map();
+      for (const e of g.edges) for (const v of [e.a, e.b]) { if (!touch.has(v)) touch.set(v, new Set()); for (const f of [e.left, e.right]) if (f >= 0) touch.get(v).add(f); }
+      const outline_v = [...new Set(outline.flat())].map((p) => p);
+      const outline_vid = [];
+      for (const e of edges) if (e.left < 0 || e.right < 0) outline_vid.push(e.a, e.b);
+      const corner_ok = (P) => {
+        // the loop corner next to an outline vertex (about 0.1 mm away)
+        for (const v of new Set(outline_vid)) if (Math.hypot(verts[v][0] - P[0], verts[v][1] - P[1]) < 0.3) return touch.get(v).size === 1;
+        return null;
+      };
+      // convex: round inside the organizer and at its outer corners, keep slit mouths and rib ends
+      // at the outline sharp (else the outer wall gets a notch and the floor shows in it).
+      // reflex: keep sharp near the outline (it would bulge outside the floor).
+      const allow = (P, convex) => {
+        if (!convex) return !near_outline(P);
+        const c = corner_ok(P);
+        return c === null ? !near_outline(P) : c;
+      };
+      poly = fillet_poly(poly, opts.fillet, allow, neck, gap, corner_r);
       // drop points closer than 1 µm to the previous one (arc joints)
       poly = poly.filter((p, i) => { const q = poly[(i + poly.length - 1) % poly.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-3; });
     }
@@ -460,7 +482,7 @@ export function build_loop(params, opts = {}) {
   // outline of all cells (for the base plate): boundary edges
   const boundary = edges.filter((e) => e.left < 0 || e.right < 0).map((e) => (e.left >= 0 ? [e.a, e.b] : [e.b, e.a]));
 
-  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs };
+  return { errors: [...new Set(errors)], poly, verts, edges, boundary, merges, loops: t1.n, uturns, conflicts, ribs, corner_r };
 }
 
 // ---------- no U-turns ----------
