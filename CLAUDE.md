@@ -18,16 +18,21 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
   Row `r` goes down (`y = -r * 1.5 * R`). Optional stretch `kx`, `ky` (box size mode).
 - Every cell is solid in the STL. Every inner wall is a slit of width `gap` (default 0.127 mm).
   The slicer traces both sides of a slit: two fused lines = one double wall. Outer walls are one line.
-- Each wall has one "lane" per cell side, offset by `gap/2`. At each vertex, lanes pair up.
-  Default pairing: corners of each cell, which gives one loop per compartment.
-- A spanning tree joins the loops: for one edge of the tree, at one vertex, the slit ends
-  (U-turn) and the neighbour lanes join (bridge). One switch per vertex.
+- Cells are solid or hollow (hollow = outside the loop, keeps its floor via `build_outline` of all cells).
+  Wall kinds: `slit` (solid|solid, two lanes, void between), `single` (solid|hollow or solid|outside,
+  one lane), `rib` (hollow|hollow centred, or hollow|outside inside the hollow cell; two lanes, solid between).
+- Each vertex is a void point (slits pass through) or a solid point (ribs pass through):
+  solid if more ribs than slits end there. A void point pairs lanes around each solid arc,
+  a solid point around each void arc. A slit ending at a solid point or a rib ending at a void point
+  gets a 180° U-turn automatically.
+- Then a spanning tree joins the remaining loops: `uncut` (removes a U-turn) first, then `cut`
+  (adds a U-turn; "clean" cuts that add only one U-turn first). One switch per vertex.
+  `build_loop` returns `uturns` (count) and `loops` (must be 1).
 - Result must be exactly one closed, simple loop. The loop is extruded; a full floor is added below.
-- Light walls (`pick_hollow`): every third cell (one class of the 3-colouring) is hollow.
-  A hollow cell has no lanes: it is outside the loop but keeps its floor (`build_outline` of all cells).
-  Its walls to solid cells print as one line. Its walls to the outside are ribs: a thin solid strip
-  (width `rib` = neck) inside the hollow cell. A rib chain is attached at one end; the free end stops
-  one slit (`gap`) before the next wall, so the hollow cell connects to the outside like a slit.
+- Wall modes (UI): all double = no hollow cells; light = `pick_hollow` (every third cell);
+  no U-turns = `pick_no_uturns` (simulated annealing on a fast estimate `make_estimator`:
+  U-turns = components + cycles of the solid graph - 1 + slit/rib conflicts; ties prefer more single walls).
+  The estimate matches the exact count in ~98 % of cases; the exact count comes from `build_loop`.
 
 ## Rules that must stay true
 
@@ -42,9 +47,10 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    collinear points break it. Zero-area triangles that no neighbour uses are dropped.
 6. Merged groups must be connected. A group must not enclose a cell (wall island → error).
    Cells that touch only at a corner cannot happen in a hex grid.
-7. Hollow cells never touch each other, are never in a group and need at least 2 neighbours.
-   Rib width must be wider than the line width (same rule as the neck). Free rib ends are flat, not round:
-   the region beyond them is void, not a neck.
+7. Light mode: hollow cells never touch each other, are never in a group, need at least 2 neighbours.
+   Merged groups are always solid (all modes). Rib width = neck, wider than the line width.
+   Free rib ends are flat, one `gap` from every other lane at the vertex (the region beyond is void);
+   slit ends are round with a neck (the region beyond is solid).
 
 ## Checks before a commit
 

@@ -8,7 +8,11 @@ A browser app that generates hexagonal desk organizers (honeycomb boxes, drawer 
 
 - Hex grid editor: select cells, then merge, split, remove or restore them.
 - Size by cell pitch or by box inner size (regular or stretched cells).
-- One continuous contour: inner walls print as two fused lines, outer walls as one line.
+- One continuous contour. Three wall modes:
+  - **No U-turns** – solid and hollow cells alternate like in the original model; the nozzle never turns back 180° (0 U-turns on typical grids).
+  - **Light** – every third cell is hollow; its walls print as one line.
+  - **All double** – every inner wall is two fused lines; strongest, but with many 180° U-turns.
+  The app shows the number of nozzle U-turns for each layout.
 - Slicer check: the app offsets the perimeter with Clipper (as PrusaSlicer and Orca do) and blocks the export if the contour splits.
 - 2D nozzle path preview at true line width, 3D preview, STL export.
 - Share a project as a link (the whole layout is in the URL), save/load it as JSON, reset to defaults.
