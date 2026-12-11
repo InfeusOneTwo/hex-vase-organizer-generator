@@ -52,6 +52,14 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
 - `python3 src/build.py`, then open `index.html` and check: status "one contour", 2D path, 3D, STL export.
 - The UI has four languages (de, en, uk, ru). Every new text key goes into all four dictionaries.
 
+## GitHub workflow
+
+- Never push to `main`. Make a branch and a pull request; the owner reviews and merges.
+- Ask the owner before you open a pull request or start a new feature.
+- CI (`.github/workflows/`): `test.yml` (npm test + index.html matches src), `preview.yml`
+  (PR preview at `/pr-preview/pr-N/` on GitHub Pages), `deploy.yml` (main → root of `gh-pages`).
+- Do not edit the `gh-pages` branch by hand. It is written by the workflows.
+
 ## Style
 
 - Identifiers: English, snake_case, lower case (JS keeps camelCase only for browser APIs).

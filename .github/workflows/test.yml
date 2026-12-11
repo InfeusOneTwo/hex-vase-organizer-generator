@@ -1,0 +1,25 @@
+# Run the stress test on every pull request and on main.
+# Also check that index.html is the build of src/.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Stress test
+        run: npm test
+      - name: index.html matches src/
+        run: |
+          python3 src/build.py
+          git diff --exit-code index.html || (echo "index.html is not built from src/. Run: python3 src/build.py" && exit 1)

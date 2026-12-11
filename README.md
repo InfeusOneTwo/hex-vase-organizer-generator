@@ -38,6 +38,12 @@ Tests (Node.js 18+): `npm install`, then `npm test`. The stress test builds 3000
 
 Libraries (loaded from jsDelivr): three.js, earcut, clipper-lib.
 
+### GitHub Actions
+
+- **Tests** – every pull request runs `npm test` and checks that `index.html` is built from `src/`.
+- **PR preview** – every pull request is published to `https://infeusonetwo.github.io/hex-vase-organizer-generator/pr-preview/pr-N/`; a bot comment in the PR has the link. The preview is removed when the PR closes.
+- **Deploy site** – every push to `main` publishes the app to the `gh-pages` branch. GitHub Pages serves the `gh-pages` branch.
+
 ## Credits
 
 Idea, requirements, design decisions and print tests: the repository owner.
