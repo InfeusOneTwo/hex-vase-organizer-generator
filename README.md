@@ -34,6 +34,8 @@ The app is one HTML file. Sources are in `src/`:
 
 After a change, run `python3 src/build.py`. It writes `index.html`.
 
+Tests (Node.js 18+): `npm install`, then `npm test`. The stress test builds 3000 random organizers and checks for each: one loop, no self-crossing, one perimeter after the slicer offset, closed mesh.
+
 Libraries (loaded from jsDelivr): three.js, earcut, clipper-lib.
 
 ## Credits

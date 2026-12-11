@@ -1,0 +1,89 @@
+// Stress test for the core and the mesh.
+// Random grids, removed cells, merged groups, line widths and X/Y stretch.
+// For each valid case: one loop, no self-crossing, slicer offset keeps one
+// perimeter (Clipper, miter joins), closed manifold mesh.
+// Each rejected case must have cells that do not connect.
+import { build_loop, self_intersections } from '../src/core.js';
+import { build_mesh, check_manifold } from '../src/mesh.js';
+import { createRequire } from 'module';
+
+const C = createRequire(import.meta.url)('clipper-lib');
+const N = Number(process.env.CASES || 3000);
+let seed = 7;
+const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const nb = (r, c) => (r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]])
+  .map(([a, b]) => [r + a, c + b]).concat([[r, c - 1], [r, c + 1]]);
+
+// slicer simulation: offset by -w/2, count outer perimeters
+function perimeters(poly, w) {
+  const K = 1e4, co = new C.ClipperOffset(2, 0.25 * K);
+  co.AddPath(poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) })), C.JoinType.jtMiter, C.EndType.etClosedPolygon);
+  const out = new C.Paths(); co.Execute(out, (-w / 2) * K);
+  return out.filter((p) => C.Clipper.Orientation(p)).length;
+}
+
+function make_case() {
+  const rows = 1 + Math.floor(rnd() * 7), cols = 1 + Math.floor(rnd() * 7);
+  const kx = 0.7 + rnd() * 0.6, ky = 0.7 + rnd() * 0.6;
+  const pitch = 12 + rnd() * 40, w = 0.3 + rnd() * 0.9;
+  const on = new Map();
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (rnd() > 0.15) on.set(r + ',' + c, null);
+  let g = 1;
+  for (const k of on.keys()) if (rnd() < 0.25 && on.get(k) == null) {
+    let [r, c] = k.split(',').map(Number); on.set(k, g);
+    for (let s = 0; s < 1 + Math.floor(rnd() * 4); s++) {
+      const n = nb(r, c).filter(([a, b]) => on.has(a + ',' + b)); if (!n.length) break;
+      [r, c] = n[Math.floor(rnd() * n.length)]; if (on.get(r + ',' + c) == null) on.set(r + ',' + c, g);
+    }
+    g++;
+  }
+  const cells = [...on].map(([k, gr]) => { const [r, c] = k.split(',').map(Number); return { r, c, group: gr }; });
+  // split groups into connected parts, as the UI does
+  const byk = new Map(cells.map((x) => [x.r + ',' + x.c, x])), seen = new Set();
+  let ng = 1000;
+  for (const x of cells) {
+    if (x.group == null || seen.has(x)) continue;
+    const comp = [x], st = [x]; seen.add(x);
+    while (st.length) { const y = st.pop(); for (const [a, b] of nb(y.r, y.c)) { const z = byk.get(a + ',' + b); if (z && !seen.has(z) && z.group === x.group) { seen.add(z); comp.push(z); st.push(z); } } }
+    const gg = ng++; for (const z of comp) z.group = comp.length > 1 ? gg : null;
+  }
+  return { cells, byk, pitch, kx, ky, w };
+}
+
+const connected = (cells, byk) => {
+  const st = [cells[0]], sn = new Set(st);
+  while (st.length) { const y = st.pop(); for (const [a, b] of nb(y.r, y.c)) { const z = byk.get(a + ',' + b); if (z && !sn.has(z)) { sn.add(z); st.push(z); } } }
+  return sn.size === cells.length;
+};
+
+const stat = { ok: 0, rejected: 0 }, fails = [];
+for (let it = 0; it < N; it++) {
+  const { cells, byk, pitch, kx, ky, w } = make_case();
+  if (!cells.length) continue;
+  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25 });
+  if (res.errors.length) {
+    stat.rejected++;
+    if (connected(cells, byk)) fails.push({ it, why: 'rejected but cells connect: ' + res.errors.join(',') });
+    continue;
+  }
+  if (self_intersections(res.poly).length) { fails.push({ it, why: 'self-crossing' }); continue; }
+  const p = perimeters(res.poly, w);
+  if (p !== 1) { fails.push({ it, why: `perimeter splits into ${p}`, w, pitch }); continue; }
+  try {
+    const ch = check_manifold(build_mesh(res, { height: 20, base: 0.4 }));
+    if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
+  } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
+  stat.ok++;
+}
+
+// regression: two cells of one group touch a third cell (degree-2 vertex)
+{
+  const cells = [];
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 5; c++) if (!(r % 2 && c === 4)) cells.push({ r, c, group: ['0,0', '0,1', '1,0'].includes(r + ',' + c) ? 1 : null });
+  const res = build_loop({ pitch: 31.75, cells }, { gap: 0.127, neck: 0.7 });
+  if (res.errors.length || perimeters(res.poly, 0.45) !== 1) fails.push({ it: 'regression degree-2', why: 'failed' });
+}
+
+console.log(stat);
+if (fails.length) { console.error('FAIL', fails.slice(0, 10)); process.exit(1); }
+console.log('all checks passed');
