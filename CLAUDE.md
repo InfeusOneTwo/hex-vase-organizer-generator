@@ -51,15 +51,19 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    Merged groups are always solid (all modes). Rib width = neck, wider than the line width.
    Free rib ends are flat, one `gap` from every other lane at the vertex (the region beyond is void);
    slit ends are round with a neck (the region beyond is solid).
-8. **Fillets** (`fillet_poly`, UI default 1 mm) round the loop corners after the loop is built.
-   The radius shrinks where material is thin: along the corner bisector a convex corner keeps
-   at least `neck` of solid, a reflex corner at least `gap` of void (ray cast with a small tolerance:
-   the bisector often passes exactly through a vertex). Reflex corners near the outline stay sharp
-   (they would bulge outside the floor). At the outline only the outer corners of the organizer
-   are rounded; slit mouths and rib ends there stay sharp (else the outer wall gets a notch).
-   The floor's outer ring is rounded with the same radius per corner (`corner_r` → `round_ring`),
-   so the floor never shows beside the wall (only the gap/2 rim). Stress-tested for radii 1–5 mm.
-   A convex corner with a sharp angle (< 120°) keeps more solid: `neck · (1 + 1/sin(a/2)) / (1 + 2/√3)`.
+8. **Fillets** (`fillet_radii` + `fillet_apply`, UI default 1 mm) round the loop corners after the
+   loop is built. The radius shrinks where material is thin: along the corner bisector a convex
+   corner keeps at least `neck` of solid, a reflex corner at least `gap` of void (ray cast with a
+   small tolerance: the bisector often passes exactly through a vertex). A convex corner with a
+   sharp angle (< 120°) keeps more solid: `neck · (1 + 1/sin(a/2)) / (1 + 2/√3)`.
+   Strips of constant width (ribs of hollow cells): the convex corner and the reflex corner opposite
+   it get concentric arcs (R and R − width), so a thin rib takes the full radius.
+   Which corners: convex – inside, and at the outline only the outer corners of the organizer
+   (slit mouths and rib ends there stay sharp, else the outer wall gets a notch). Reflex – free if
+   the arc lies over the floor (slit, hollow cell); outside the floor only at an outline vertex
+   (valley). `corner_r` lists the outline corners: `round_ring` rounds the floor rings (outer ring
+   and holes) the same way (convex: same radius, reflex: radius − gap/2, concentric), so the wall
+   always stands on the floor (stress test checks it). Stress-tested for radii 1–5 mm.
 9. **Narrow notches.** A slit that ends in front of two single walls (outside or hollow cell beyond)
    gets the same factor on its neck: the slicer offset pushes a notch of angle a in by (w/2)/sin(a/2).
    At 120° (regular cells) nothing changes; stretched cells need it.

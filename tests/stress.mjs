@@ -4,7 +4,7 @@
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
 import { build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
-import { build_mesh, check_manifold, chain_rings } from '../src/mesh.js';
+import { build_mesh, check_manifold, chain_rings, round_ring } from '../src/mesh.js';
 import { createRequire } from 'module';
 
 const C = createRequire(import.meta.url)('clipper-lib');
@@ -113,6 +113,21 @@ for (let it = 0; it < N * 3; it++) {
       mres = tr;
       stat.taper = (stat.taper || 0) + 1;
     }
+  }
+  // the wall must stand on the floor: area of (base loop - rounded floor) ~ 0
+  {
+    const fl = light ? outline : res;
+    const K = 1e4, path = (r) => r.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) }));
+    const rings = chain_rings(fl.boundary).map((r) => round_ring(r.map((v) => fl.verts[v]), mres.corner_r));
+    const cl = new C.Clipper(), sol = new C.Paths();
+    cl.AddPath(path(mres.poly), C.PolyType.ptSubject, true);
+    for (const r of rings) cl.AddPath(path(r), C.PolyType.ptClip, true);
+    cl.Execute(C.ClipType.ctDifference, sol, C.PolyFillType.pftNonZero, C.PolyFillType.pftNonZero);
+    // a sliver along the outline is fine; report area per mm of outline
+    const out = sol.reduce((a, p) => a + Math.abs(C.Clipper.Area(p)), 0) / K / K;
+    const worst = Math.max(0, ...sol.map((p) => { const xs = p.map((q) => q.X / K), ys = p.map((q) => q.Y / K); return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); }));
+    stat.max_overhang = Math.max(stat.max_overhang || 0, worst);
+    if (worst > 0.05) { fails.push({ it, why: `wall outside the floor: ${worst.toFixed(3)} mm`, out }); continue; }
   }
   try {
     const floor = light ? outline : undefined;
