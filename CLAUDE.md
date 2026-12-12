@@ -18,6 +18,11 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
   Row `r` goes down (`y = -r * 1.5 * R`). Optional stretch `kx`, `ky` (box size mode).
 - Every cell is solid in the STL. Every inner wall is a slit of width `gap` (default 0.127 mm).
   The slicer traces both sides of a slit: two fused lines = one double wall. Outer walls are one line.
+- **Dividers** (`cell.split`, `cell_parts`, `expand_faces`): `h0`/`h1`/`h2` = one wall from corner m
+  to corner m + 3 (2 parts), `y0`/`y1` = three walls from the centre to corners m, m + 2, m + 4 (3 parts).
+  Each part is a face of the wall graph (`build_graph` works on faces, not cells). A cell with
+  dividers is always solid and never in a group; divider walls are slits. A divider is collinear
+  with the third wall at its end vertex: parallel lanes that pair there meet at the foot of the vertex.
 - Cells are solid or hollow (hollow = outside the loop, keeps its floor via `build_outline` of all cells).
   Wall kinds: `slit` (solid|solid, two lanes, void between), `single` (solid|hollow or solid|outside,
   one lane), `rib` (hollow|hollow centred, or hollow|outside inside the hollow cell; two lanes, solid between).
@@ -61,7 +66,6 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    loop is built. The radius shrinks where material is thin: along the corner bisector a convex
    corner keeps at least `neck` of solid, a reflex corner at least `gap` of void (ray cast with a
    small tolerance: the bisector often passes exactly through a vertex). A convex corner with a
-   sharp angle (< 120°) keeps more solid: `neck · (1 + 1/sin(a/2)) / (1 + 2/√3)`.
    Strips of constant width (ribs of hollow cells): the convex corner and the reflex corner opposite
    it get concentric arcs (R and R − width), so a thin rib takes the full radius.
    Which corners: convex – inside, and at the outline only the outer corners of the organizer
@@ -74,6 +78,13 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    notch of angle a. The slicer's thin-part removal (radius r = neck/2) reaches r/sin(a/2) into
    it, so the neck is (neck/2)(1 + 1/sin(a/2)): 1.08 neck at 120°, more when stretched. The same
    factor (at least 1) is the solid a sharp convex fillet corner keeps.
+11. **Fillet arcs check their whole area**, not only the bisector: the corner that an arc cuts off
+   must hold no other side (e.g. a divider's U-turn), and every arc point keeps `keep` from the
+   other sides on its material side. Concentric strip pairs check that nothing else enters the strip.
+12. **Ties at divider ends.** Where as many ribs as slits end and one slit is a divider, the vertex
+   type is free (`opts.tie_solid`). If the default (void) gives more than one loop, a greedy search
+   over these vertices picks the types that give one loop. The loop joining also retries other
+   edge orders (fixed seed) when the first order leaves loops unjoined.
 10. **Tapered walls** (`make_taper`, `build_loop_taper`). The top layer = base layer scaled by
    (sx, sy) and moved by c (each side of the bounding box moves by dz·tan(angle)). Each of N + 1
    layers (`opts.taper_layers`, default 6) is built as its own stretched grid (kx·(1 + (sx − 1)f), …)

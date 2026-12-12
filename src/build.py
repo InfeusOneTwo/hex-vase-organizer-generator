@@ -3,7 +3,7 @@ import os, re
 here = os.path.dirname(os.path.abspath(__file__))
 read = lambda n: open(os.path.join(here, n), encoding='utf-8').read()
 src = read('index.src.html')
-core = read('core.js').replace('export function', 'function')
+core = read('core.js').replace('export function', 'function').replace('export const', 'const')
 mesh = read('mesh.js').replace('export function', 'function').replace("import earcut from 'earcut';", 'let earcut = null;')
 # the import map must come before module scripts
 im = re.search(r'<script type="importmap">.*?</script>\n', src, re.S).group(0)

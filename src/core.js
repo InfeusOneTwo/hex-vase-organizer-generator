@@ -59,9 +59,36 @@ export function slicer_loops(C, polys, w, K = 1e4, h = 0) {
   return off(off(closed, -(w / 2 + ems / 2)), ems / 2).length;
 }
 
+// ---------- dividers ----------
+// A cell can have dividers (cell.split):
+//   'h0', 'h1', 'h2': one wall from corner m to corner m + 3 (2 parts).
+//     h1 is vertical, h0 rises to the right (30 deg), h2 falls to the right (-30 deg).
+//   'y0', 'y1': three walls from the centre to corners m, m + 2, m + 4 (3 parts).
+//     y0 = Y (stem down), y1 = upside-down Y (stem up).
+// Corner k is at 30 + 60 k degrees (see cell_corners). A part is a face of the wall graph.
+export const SPLITS = ['h1', 'h0', 'h2', 'y0', 'y1'];
+// parts of a cell: lists of corner indices (6 = centre), CCW
+export function cell_parts(split) {
+  if (split && split[0] === 'h') { const m = +split[1]; return [[m, m + 1, m + 2, m + 3], [m + 3, m + 4, m + 5, m + 6]].map((p) => p.map((k) => k % 6)); }
+  if (split && split[0] === 'y') { const m = +split[1]; return [0, 2, 4].map((d) => [6, (m + d) % 6, (m + d + 1) % 6, (m + d + 2) % 6]); }
+  return [[0, 1, 2, 3, 4, 5]];
+}
+// faces of the wall graph: one per cell, or one per part of a cell with dividers.
+// A cell with dividers is always solid and never in a group.
+export function expand_faces(cells) {
+  const faces = [];
+  cells.forEach((cell, ci) => {
+    const parts = cell_parts(cell.split);
+    const sp = parts.length > 1;
+    parts.forEach((corners, pi) => faces.push({ ...cell, ci, pi, corners, group: sp ? null : cell.group, hollow: sp ? false : cell.hollow }));
+  });
+  return faces;
+}
+
 // ---------- graph ----------
 function build_graph(params) {
-  const { pitch, cells } = params;
+  const { pitch } = params;
+  const faces = expand_faces(params.cells);
   const kx = params.kx ?? 1, ky = params.ky ?? 1; // stretch to fit a box
   const verts = [];           // [x, y]
   const vkey = new Map();
@@ -71,19 +98,22 @@ function build_graph(params) {
     return vkey.get(k);
   };
   const ekey = new Map();
-  const edges = [];           // {a, b, left, right} faces: cell index or -1 (outer)
-  cells.forEach((cell, ci) => {
-    const pts = cell_corners(cell.r, cell.c, pitch).map(([x, y]) => [x * kx, y * ky]);
-    for (let k = 0; k < 6; k++) {
-      const u = get_v(pts[k]), w = get_v(pts[(k + 1) % 6]);
+  const edges = [];           // {a, b, left, right} faces: face index or -1 (outer)
+  faces.forEach((face, ci) => {
+    const hex = cell_corners(face.r, face.c, pitch);
+    hex.push(cell_center(face.r, face.c, pitch));
+    const pts = face.corners.map((k) => [hex[k][0] * kx, hex[k][1] * ky]);
+    const m = pts.length;
+    for (let k = 0; k < m; k++) {
+      const u = get_v(pts[k]), w = get_v(pts[(k + 1) % m]);
       const k2 = u < w ? u + '_' + w : w + '_' + u;
       if (!ekey.has(k2)) { ekey.set(k2, edges.length); edges.push({ a: Math.min(u, w), b: Math.max(u, w), left: -1, right: -1 }); }
       const e = edges[ekey.get(k2)];
-      // cell is on the left of directed edge u->w (CCW order)
+      // face is on the left of directed edge u->w (CCW order)
       if (u === e.a) e.left = ci; else e.right = ci;
     }
   });
-  return { verts, edges };
+  return { verts, edges, faces };
 }
 
 // ---------- hollow cells ----------
@@ -103,7 +133,7 @@ export function pick_hollow(cells) {
   const on = new Set(cells.map((x) => x.r + ',' + x.c));
   const best = [[], [], []];
   for (const x of cells) {
-    if (x.group != null) continue;
+    if (x.group != null || x.split) continue;
     if (cell_neighbors(x.r, x.c).filter(([a, b]) => on.has(a + ',' + b)).length < 2) continue;
     const q = x.c - (x.r - (x.r & 1)) / 2; // axial coordinate
     best[(((q - x.r) % 3) + 3) % 3].push(x.r + ',' + x.c);
@@ -171,6 +201,44 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     }
     return best;
   };
+  // arc of radius rr at corner c: does it keep `keep` from all sides but the corner's own two
+  // (and their neighbours), on the side of its centre (the material that the arc bounds)?
+  const near = (Q, R, skip) => {
+    const out = new Set();
+    const x0 = Math.floor((Q[0] - R) / cs), x1 = Math.floor((Q[0] + R) / cs), y0 = Math.floor((Q[1] - R) / cs), y1 = Math.floor((Q[1] + R) / cs);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const j of grid.get(x + ',' + y) || []) if (!skip.has(j)) out.add(j);
+    return out;
+  };
+  const arc_clear = (c, rr, keep, i) => {
+    if (keep <= 0) return true;
+    const { P, ux, uy, vx, vy, ang, turn, bx2, by2 } = c;
+    const d = rr / Math.sin(ang / 2), cx = P[0] + bx2 * d, cy = P[1] + by2 * d;
+    const t = rr * Math.tan(turn / 2);
+    const a1 = Math.atan2(P[1] + uy * t - cy, P[0] + ux * t - cx), a2 = Math.atan2(P[1] + vy * t - cy, P[0] + vx * t - cx);
+    let da = a2 - a1; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
+    const skip = new Set([(i + n - 2) % n, (i + n - 1) % n, i, (i + 1) % n]);
+    // the corner that the arc cuts off (inside triangle P, T1, T2) must hold no other side
+    const T1 = [P[0] + ux * t, P[1] + uy * t], T2 = [P[0] + vx * t, P[1] + vy * t];
+    const side = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const tri = [P, T1, T2], sg = Math.sign(side(P, T1, T2));
+    const inside = (q) => side(P, T1, q) * sg > 0 && side(T1, T2, q) * sg > 0 && side(T2, P, q) * sg > 0;
+    const cross_seg = (a, b, c, d) => side(c, d, a) * side(c, d, b) < 0 && side(a, b, c) * side(a, b, d) < 0;
+    for (const j of near(P, t + 0.01, skip)) {
+      const p = poly[j], q = poly[(j + 1) % n];
+      if (inside(p) || inside(q) || cross_seg(p, q, T1, T2) || cross_seg(p, q, P, T1) || cross_seg(p, q, P, T2)) return false;
+    }
+    for (let s = 0; s <= 6; s++) {
+      const a = a1 + (da * s) / 6, Q = [cx + rr * Math.cos(a), cy + rr * Math.sin(a)];
+      const mx = cx - Q[0], my = cy - Q[1]; // towards the centre: the material side
+      for (const j of near(Q, keep, skip)) {
+        const p = poly[j], q = poly[(j + 1) % n], ex = q[0] - p[0], ey = q[1] - p[1], L2 = ex * ex + ey * ey || 1;
+        const tt = Math.max(0, Math.min(1, ((Q[0] - p[0]) * ex + (Q[1] - p[1]) * ey) / L2));
+        const sx = p[0] + ex * tt - Q[0], sy = p[1] + ey * tt - Q[1];
+        if (sx * mx + sy * my > 0 && Math.hypot(sx, sy) < keep - 1e-6) return false;
+      }
+    }
+    return true;
+  };
   const full = new Float64Array(n); // radius before the thin-material limit
   const pair = new Int32Array(n).fill(-1); // convex corner -> reflex corner opposite it on a strip
   const min_turn = Math.PI / 18, max_turn = (Math.PI * 17) / 18; // 10 .. 170 degrees
@@ -192,6 +260,9 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
     if (convex && hit.v >= 0) { pair[i] = hit.v; full[i] = rr; }
     if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
+    // the bisector is not enough: the whole arc keeps `keep` from every other side on the
+    // material side of the arc (convex: solid, reflex: void). Shrink the radius until it does.
+    for (let k = 0; k < 12 && t >= 0.02 && !arc_clear(c, rr, keep, i); k++) { rr *= 0.8; t = rr * Math.tan(turn / 2); }
     if (t >= 0.02) radii[i] = rr;
   }
   // concentric arcs on strips: the convex corner gets radius R, the reflex corner opposite it R - w
@@ -208,6 +279,8 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const w = Math.hypot(b.P[0] - a.P[0], b.P[1] - a.P[1]) * Math.sin(a.ang / 2);
     const R = Math.min(full[i], radii[j] + w);
     if (R - w < 0.02 || R <= radii[i]) continue;
+    // nothing else may come into the strip next to the arc (only its own far side, at w)
+    if (!arc_clear(a, R, w * 0.99, i)) continue;
     radii[i] = R; radii[j] = R - w;
   }
   return radii;
@@ -268,12 +341,12 @@ export function build_loop(params, opts = {}) {
   const { cells } = params;
   if (!cells.length) return { errors: ['no_cells'] };
 
-  // compartment key per cell; hollow cells are void (outside the loop)
-  const hollow = cells.map((c) => !!c.hollow);
-  const comp = cells.map((c, i) => (c.group == null ? 'c' + i : 'g' + c.group) + (hollow[i] ? 'v' : 's'));
+  const g = build_graph(params);
+  // compartment key per face; hollow cells are void (outside the loop)
+  const hollow = g.faces.map((c) => !!c.hollow);
+  const comp = g.faces.map((c, i) => (c.group == null ? 'c' + i : 'g' + c.group) + (hollow[i] ? 'v' : 's'));
   const solid = (f) => f >= 0 && !hollow[f];
 
-  const g = build_graph(params);
   const verts = g.verts;
   // drop walls inside one compartment
   const edges = g.edges.filter((e) => !(e.left >= 0 && e.right >= 0 && comp[e.left] === comp[e.right]));
@@ -331,12 +404,18 @@ export function build_loop(params, opts = {}) {
     return out;
   });
 
-  // vertex type: void point unless more ribs than slits end here
+  // vertex type: void point unless more ribs than slits end here.
+  // A tie where a divider ends can go either way (opts.tie_solid: vertices that are solid).
+  // As a void point the rib ends there; as a solid point the divider slit ends there.
+  // If a rib or a divider then ends on both sides, it closes a loop of its own: see the search below.
   let conflicts = 0;
+  const is_divider = (e) => e.left >= 0 && e.right >= 0 && g.faces[e.left].ci === g.faces[e.right].ci;
+  const tie_div = [];
   const vtype = verts.map((_, v) => {
-    let ns = 0, nr = 0;
-    for (const it of inc[v]) { const k = edges[it.ei].kind; if (k === 'slit') ns++; else if (k === 'rib') nr++; }
+    let ns = 0, nr = 0, nd = 0;
+    for (const it of inc[v]) { const e = edges[it.ei], k = e.kind; if (k === 'slit') { ns++; if (is_divider(e)) nd++; } else if (k === 'rib') nr++; }
     if (ns && nr) conflicts++;
+    if (nr && nr === ns && nd) { tie_div.push(v); return opts.tie_solid?.has(v) ? 'solid' : 'void'; }
     return nr > ns ? 'solid' : 'void';
   });
 
@@ -377,9 +456,10 @@ export function build_loop(params, opts = {}) {
   if (t0.n < 0) return { errors };
 
   // join loops along a spanning tree; one switch per vertex
-  const uf = make_uf(t0.n);
+  let uf = make_uf(t0.n);
   const used = new Set();
   const merges = [];
+  const pair0 = new Map(pair);
   const at = (v, ei) => {
     const lst = ring[v], n = lst.length;
     const i = lst.findIndex((x) => x.ei === ei);
@@ -414,10 +494,46 @@ export function build_loop(params, opts = {}) {
   const mid_y = (ei) => (verts[edges[ei].a][1] + verts[edges[ei].b][1]) / 2;
   const mid_x = (ei) => (verts[edges[ei].a][0] + verts[edges[ei].b][0]) / 2;
   doubles.sort((p, q) => (edges[p].kind === edges[q].kind ? 0 : edges[p].kind === 'slit' ? -1 : 1) || (Math.abs(mid_y(p) - mid_y(q)) > 1e-6 ? mid_y(q) - mid_y(p) : mid_x(p) - mid_x(q)));
-  for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) uncut(v, ei);
-  for (const clean of [true, false]) for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) if (cut(v, ei, clean)) break;
-
-  const t1 = trace();
+  const join = (order) => {
+    for (const ei of order) for (const v of [edges[ei].a, edges[ei].b]) uncut(v, ei);
+    for (const clean of [true, false]) for (const ei of order) for (const v of [edges[ei].a, edges[ei].b]) if (cut(v, ei, clean)) break;
+    return trace();
+  };
+  let t1 = join(doubles);
+  // the greedy order can use up the vertices that an enclosed part (dividers) needs:
+  // try other orders (fixed seed), from the same start
+  let seed = 1;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  for (let tries = 0; t1.n !== 1 && t1.n > 0 && tries < 40; tries++) {
+    pair.clear(); for (const [k, v] of pair0) pair.set(k, v);
+    used.clear(); merges.length = 0; uf = make_uf(t0.n);
+    const order = doubles.slice();
+    if (tries === 0) order.reverse();
+    else for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    t1 = join(order);
+  }
+  if (t1.n !== 1 && tie_div.length && !opts.tie_solid) {
+    // more than one loop: choose the ties at divider ends (greedy, fewest loops)
+    const loops_with = (set) => build_loop(params, { ...opts, topology_only: true, tie_solid: set }).loops;
+    let best = new Set(), best_n = t1.n;
+    for (const start of [new Set(), new Set(tie_div)]) {
+      let cur = start, cur_n = loops_with(cur);
+      for (;;) {
+        if (cur_n === 1) break;
+        let pick = null, pick_n = cur_n;
+        for (const v of tie_div) {
+          const nx = new Set(cur); if (nx.has(v)) nx.delete(v); else nx.add(v);
+          const n = loops_with(nx);
+          if (n > 0 && n < pick_n) { pick = nx; pick_n = n; }
+        }
+        if (!pick) break;
+        cur = pick; cur_n = pick_n;
+      }
+      if (cur_n > 0 && cur_n < best_n) { best = cur; best_n = cur_n; }
+      if (best_n === 1) break;
+    }
+    if (best_n === 1) return build_loop(params, { ...opts, tie_solid: best });
+  }
   if (t1.n !== 1) errors.push('multi_loops');
   // U-turns: lane ends paired with the other lane of the same wall
   let uturns = 0;
@@ -455,7 +571,14 @@ export function build_loop(params, opts = {}) {
     if (end_point.has(k)) continue;
     const l1 = k >> 1, l2 = k2 >> 1, v = vert_of_end(k);
     if ((l1 >> 1) !== (l2 >> 1)) {
-      const P = intersect(lane_line(l1), lane_line(l2)) ?? verts[v];
+      const a1 = lane_line(l1), a2 = lane_line(l2);
+      let P = intersect(a1, a2);
+      if (!P) {
+        // parallel lanes (a divider in line with the next wall): one straight lane goes on,
+        // its corner is the foot of the vertex. Two parallel lanes side by side cannot join.
+        P = [verts[v][0] + a1.o[0], verts[v][1] + a1.o[1]];
+        if (Math.hypot(a2.o[0] - a1.o[0], a2.o[1] - a1.o[1]) > 1e-9) errors.push('internal');
+      }
       end_point.set(k, P); end_point.set(k2, P);
       continue;
     }
@@ -675,9 +798,12 @@ export function build_loop_taper(params, opts, top) {
 // nodes = solid compartments and solid-point vertices; edges = ribs and
 // "compartment touches a solid point". Loops = components + independent cycles.
 // U-turns = loops - 1 + vertices where a slit and a rib meet.
+// hol: per cell (index in params.cells); the estimate maps it to the faces.
 function make_estimator(params) {
-  const cells = params.cells, n = cells.length;
   const g = build_graph(params);
+  const cells = g.faces, n = cells.length;
+  const fc = Int32Array.from(cells.map((f) => (f.split ? -1 : f.ci))); // face -> cell (-1: always solid)
+  const hf = new Uint8Array(n);
   const nv = g.verts.length, ne = g.edges.length;
   // flat arrays (the estimate runs many thousand times)
   const ea = new Int32Array(ne), eb = new Int32Array(ne), el = new Int32Array(ne), er = new Int32Array(ne);
@@ -699,7 +825,9 @@ function make_estimator(params) {
   const ek = new Uint8Array(ne), vsolid = new Uint8Array(nv);
   const total = n + nv + ne, parent = new Int32Array(total), used = new Uint8Array(total);
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
-  return (hol) => {
+  return (hol_cells) => {
+    for (let i = 0; i < n; i++) hf[i] = fc[i] >= 0 ? hol_cells[fc[i]] : 0;
+    const hol = hf;
     let singles = 0, conflicts = 0;
     for (let i = 0; i < ne; i++) {
       const a = el[i], b = er[i];
@@ -747,7 +875,7 @@ export function pick_no_uturns(params, opts = {}) {
   if (!n) return new Set();
   const est = make_estimator(params);
   const free = [];
-  cells.forEach((c, i) => { if (c.group == null) free.push(i); });
+  cells.forEach((c, i) => { if (c.group == null && !c.split) free.push(i); });
   const score = (h) => { const r = est(h); return r.uturns * 1000 - r.singles; };
   let seed = 12345;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -857,7 +985,10 @@ export function self_intersections(poly) {
     const key = i * n + j; if (seen.has(key)) continue; seen.add(key);
     const [a, b] = segs[i], [c, d] = segs[j];
     const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
-    if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0)) && d1 * d2 < 0 && d3 * d4 < 0) hits.push([i, j]);
+    // collinear segments (a divider in line with the next wall) give round-off signs: not a crossing
+    const eps = 1e-9 * Math.hypot(b[0] - a[0], b[1] - a[1]) * Math.hypot(d[0] - c[0], d[1] - c[1]);
+    if (Math.min(Math.abs(d1), Math.abs(d2), Math.abs(d3), Math.abs(d4)) < eps) continue;
+    if (d1 * d2 < 0 && d3 * d4 < 0) hits.push([i, j]);
   }
   return hits;
 }

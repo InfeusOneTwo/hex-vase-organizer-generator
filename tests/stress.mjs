@@ -3,7 +3,7 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper, taper_lean } from '../src/core.js';
+import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper, taper_lean, SPLITS } from '../src/core.js';
 import { build_mesh, check_manifold, chain_rings, round_ring, to_stl } from '../src/mesh.js';
 import { createRequire } from 'module';
 
@@ -11,6 +11,8 @@ const C = createRequire(import.meta.url)('clipper-lib');
 const N = Number(process.env.CASES || 2000);
 let seed = Number(process.env.SEED || 7);
 const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+let seed3 = 4711;
+const rnd3 = () => (seed3 = (Math.imul(seed3, 1664525) + 1013904223) >>> 0) / 4294967296;
 // own generator for taper angles: the case sequence stays the same
 let seed2 = 99;
 const rnd2 = () => (seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -72,6 +74,8 @@ function make_case() {
     while (st.length) { const y = st.pop(); for (const [a, b] of nb(y.r, y.c)) { const z = byk.get(a + ',' + b); if (z && !seen.has(z) && z.group === x.group) { seen.add(z); comp.push(z); st.push(z); } } }
     const gg = ng++; for (const z of comp) z.group = comp.length > 1 ? gg : null;
   }
+  // dividers in about every fifth free cell (own generator: the case sequence stays the same)
+  for (const x of cells) if (x.group == null && rnd3() < 0.2) x.split = SPLITS[Math.floor(rnd3() * SPLITS.length)];
   return { cells, byk, pitch, kx, ky, w };
 }
 
@@ -82,14 +86,20 @@ const connected = (cells, byk) => {
 };
 
 const stat = { ok: 0, rejected: 0, light_ok: 0, nou_ok: 0, hollow_cells: 0, nou_uturns: 0 }, fails = [];
+let last_case = null, last_fails = 0;
+const dump = () => { if (process.env.DUMP_ALL && last_case && fails.length > last_fails) (globalThis.dumped ??= []).push({ ...last_case, why: fails[fails.length - 1].why }); last_fails = fails.length; };
 for (let it = 0; it < N * 3; it++) {
+  dump();
   // mode by run: 0 all walls double, 1 light walls, 2 no U-turns
   const mode = it % 3, light = mode !== 0;
   const { cells: all, byk, pitch, kx, ky, w } = make_case();
+  last_case = { it, mode, all, pitch, kx, ky, w };
   if (!all.length) continue;
   const hollow = mode === 1 ? pick_hollow(all) : mode === 2 ? pick_no_uturns({ pitch, cells: all, kx, ky }, { iters: 3000 }) : new Set();
   const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
   stat.hollow_cells += hollow.size;
+  stat.split_cells = (stat.split_cells || 0) + all.filter((x) => x.split).length;
+  for (const x of all) if (x.split && hollow.has(x.r + ',' + x.c)) fails.push({ it, why: 'cell with dividers is hollow' });
   // light walls: hollow cells never touch each other
   if (mode === 1) for (const k of hollow) {
     const [r, c] = k.split(',').map(Number);
@@ -207,6 +217,8 @@ for (const [rows, cols, w, kx, ky] of [[1, 3, 0.45, 1, 1], [2, 4, 0.45, 1, 1], [
   }
 }
 
+dump();
+if (process.env.DUMP_ALL) (await import('fs')).writeFileSync(process.env.DUMP_ALL, JSON.stringify(globalThis.dumped || []));
 console.log(stat);
 if (fails.length) { console.error('FAIL', fails.slice(0, 10)); process.exit(1); }
 console.log('all checks passed');

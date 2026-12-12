@@ -66,6 +66,7 @@ svg .c{fill:var(--cell);stroke:var(--line);stroke-width:.4;cursor:pointer}
 svg .c.off{fill:transparent;stroke-dasharray:1.6 1.2;stroke:var(--mute);stroke-width:.5;opacity:.9}
 svg .box{fill:none;stroke:var(--ink);stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:6 4;opacity:.55;pointer-events:none}
 svg .hol{fill:none;stroke:var(--mute);stroke-width:1.4px;vector-effect:non-scaling-stroke;opacity:.8;pointer-events:none}
+svg .dv{stroke:var(--ink);stroke-width:1.4px;vector-effect:non-scaling-stroke;opacity:.75;pointer-events:none}
 svg .plus{stroke:var(--mute);stroke-linecap:round;opacity:.7;pointer-events:none}
 svg .c.sel{fill:var(--sel)!important;opacity:1}
 svg .c.off.sel{fill-opacity:.45!important}
@@ -80,6 +81,7 @@ svg .path.bad{stroke:var(--bad)}
   <div class="bar" role="toolbar">
     <button id="merge" data-i="merge" title="M">Verbinden</button>
     <button id="split" data-i="split">Trennen</button>
+    <button id="divide" data-i="divide" title="D">Trennwände</button>
     <button id="toggle" title="Delete">Entfernen</button>
     <button id="clear" data-i="clear" title="Esc">Auswahl leeren</button>
     <span class="sp"></span>
@@ -273,9 +275,36 @@ function slicer_loops(C, polys, w, K = 1e4, h = 0) {
   return off(off(closed, -(w / 2 + ems / 2)), ems / 2).length;
 }
 
+// ---------- dividers ----------
+// A cell can have dividers (cell.split):
+//   'h0', 'h1', 'h2': one wall from corner m to corner m + 3 (2 parts).
+//     h1 is vertical, h0 rises to the right (30 deg), h2 falls to the right (-30 deg).
+//   'y0', 'y1': three walls from the centre to corners m, m + 2, m + 4 (3 parts).
+//     y0 = Y (stem down), y1 = upside-down Y (stem up).
+// Corner k is at 30 + 60 k degrees (see cell_corners). A part is a face of the wall graph.
+const SPLITS = ['h1', 'h0', 'h2', 'y0', 'y1'];
+// parts of a cell: lists of corner indices (6 = centre), CCW
+function cell_parts(split) {
+  if (split && split[0] === 'h') { const m = +split[1]; return [[m, m + 1, m + 2, m + 3], [m + 3, m + 4, m + 5, m + 6]].map((p) => p.map((k) => k % 6)); }
+  if (split && split[0] === 'y') { const m = +split[1]; return [0, 2, 4].map((d) => [6, (m + d) % 6, (m + d + 1) % 6, (m + d + 2) % 6]); }
+  return [[0, 1, 2, 3, 4, 5]];
+}
+// faces of the wall graph: one per cell, or one per part of a cell with dividers.
+// A cell with dividers is always solid and never in a group.
+function expand_faces(cells) {
+  const faces = [];
+  cells.forEach((cell, ci) => {
+    const parts = cell_parts(cell.split);
+    const sp = parts.length > 1;
+    parts.forEach((corners, pi) => faces.push({ ...cell, ci, pi, corners, group: sp ? null : cell.group, hollow: sp ? false : cell.hollow }));
+  });
+  return faces;
+}
+
 // ---------- graph ----------
 function build_graph(params) {
-  const { pitch, cells } = params;
+  const { pitch } = params;
+  const faces = expand_faces(params.cells);
   const kx = params.kx ?? 1, ky = params.ky ?? 1; // stretch to fit a box
   const verts = [];           // [x, y]
   const vkey = new Map();
@@ -285,19 +314,22 @@ function build_graph(params) {
     return vkey.get(k);
   };
   const ekey = new Map();
-  const edges = [];           // {a, b, left, right} faces: cell index or -1 (outer)
-  cells.forEach((cell, ci) => {
-    const pts = cell_corners(cell.r, cell.c, pitch).map(([x, y]) => [x * kx, y * ky]);
-    for (let k = 0; k < 6; k++) {
-      const u = get_v(pts[k]), w = get_v(pts[(k + 1) % 6]);
+  const edges = [];           // {a, b, left, right} faces: face index or -1 (outer)
+  faces.forEach((face, ci) => {
+    const hex = cell_corners(face.r, face.c, pitch);
+    hex.push(cell_center(face.r, face.c, pitch));
+    const pts = face.corners.map((k) => [hex[k][0] * kx, hex[k][1] * ky]);
+    const m = pts.length;
+    for (let k = 0; k < m; k++) {
+      const u = get_v(pts[k]), w = get_v(pts[(k + 1) % m]);
       const k2 = u < w ? u + '_' + w : w + '_' + u;
       if (!ekey.has(k2)) { ekey.set(k2, edges.length); edges.push({ a: Math.min(u, w), b: Math.max(u, w), left: -1, right: -1 }); }
       const e = edges[ekey.get(k2)];
-      // cell is on the left of directed edge u->w (CCW order)
+      // face is on the left of directed edge u->w (CCW order)
       if (u === e.a) e.left = ci; else e.right = ci;
     }
   });
-  return { verts, edges };
+  return { verts, edges, faces };
 }
 
 // ---------- hollow cells ----------
@@ -317,7 +349,7 @@ function pick_hollow(cells) {
   const on = new Set(cells.map((x) => x.r + ',' + x.c));
   const best = [[], [], []];
   for (const x of cells) {
-    if (x.group != null) continue;
+    if (x.group != null || x.split) continue;
     if (cell_neighbors(x.r, x.c).filter(([a, b]) => on.has(a + ',' + b)).length < 2) continue;
     const q = x.c - (x.r - (x.r & 1)) / 2; // axial coordinate
     best[(((q - x.r) % 3) + 3) % 3].push(x.r + ',' + x.c);
@@ -385,6 +417,44 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     }
     return best;
   };
+  // arc of radius rr at corner c: does it keep `keep` from all sides but the corner's own two
+  // (and their neighbours), on the side of its centre (the material that the arc bounds)?
+  const near = (Q, R, skip) => {
+    const out = new Set();
+    const x0 = Math.floor((Q[0] - R) / cs), x1 = Math.floor((Q[0] + R) / cs), y0 = Math.floor((Q[1] - R) / cs), y1 = Math.floor((Q[1] + R) / cs);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const j of grid.get(x + ',' + y) || []) if (!skip.has(j)) out.add(j);
+    return out;
+  };
+  const arc_clear = (c, rr, keep, i) => {
+    if (keep <= 0) return true;
+    const { P, ux, uy, vx, vy, ang, turn, bx2, by2 } = c;
+    const d = rr / Math.sin(ang / 2), cx = P[0] + bx2 * d, cy = P[1] + by2 * d;
+    const t = rr * Math.tan(turn / 2);
+    const a1 = Math.atan2(P[1] + uy * t - cy, P[0] + ux * t - cx), a2 = Math.atan2(P[1] + vy * t - cy, P[0] + vx * t - cx);
+    let da = a2 - a1; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
+    const skip = new Set([(i + n - 2) % n, (i + n - 1) % n, i, (i + 1) % n]);
+    // the corner that the arc cuts off (inside triangle P, T1, T2) must hold no other side
+    const T1 = [P[0] + ux * t, P[1] + uy * t], T2 = [P[0] + vx * t, P[1] + vy * t];
+    const side = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const tri = [P, T1, T2], sg = Math.sign(side(P, T1, T2));
+    const inside = (q) => side(P, T1, q) * sg > 0 && side(T1, T2, q) * sg > 0 && side(T2, P, q) * sg > 0;
+    const cross_seg = (a, b, c, d) => side(c, d, a) * side(c, d, b) < 0 && side(a, b, c) * side(a, b, d) < 0;
+    for (const j of near(P, t + 0.01, skip)) {
+      const p = poly[j], q = poly[(j + 1) % n];
+      if (inside(p) || inside(q) || cross_seg(p, q, T1, T2) || cross_seg(p, q, P, T1) || cross_seg(p, q, P, T2)) return false;
+    }
+    for (let s = 0; s <= 6; s++) {
+      const a = a1 + (da * s) / 6, Q = [cx + rr * Math.cos(a), cy + rr * Math.sin(a)];
+      const mx = cx - Q[0], my = cy - Q[1]; // towards the centre: the material side
+      for (const j of near(Q, keep, skip)) {
+        const p = poly[j], q = poly[(j + 1) % n], ex = q[0] - p[0], ey = q[1] - p[1], L2 = ex * ex + ey * ey || 1;
+        const tt = Math.max(0, Math.min(1, ((Q[0] - p[0]) * ex + (Q[1] - p[1]) * ey) / L2));
+        const sx = p[0] + ex * tt - Q[0], sy = p[1] + ey * tt - Q[1];
+        if (sx * mx + sy * my > 0 && Math.hypot(sx, sy) < keep - 1e-6) return false;
+      }
+    }
+    return true;
+  };
   const full = new Float64Array(n); // radius before the thin-material limit
   const pair = new Int32Array(n).fill(-1); // convex corner -> reflex corner opposite it on a strip
   const min_turn = Math.PI / 18, max_turn = (Math.PI * 17) / 18; // 10 .. 170 degrees
@@ -406,6 +476,9 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
     if (convex && hit.v >= 0) { pair[i] = hit.v; full[i] = rr; }
     if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
+    // the bisector is not enough: the whole arc keeps `keep` from every other side on the
+    // material side of the arc (convex: solid, reflex: void). Shrink the radius until it does.
+    for (let k = 0; k < 12 && t >= 0.02 && !arc_clear(c, rr, keep, i); k++) { rr *= 0.8; t = rr * Math.tan(turn / 2); }
     if (t >= 0.02) radii[i] = rr;
   }
   // concentric arcs on strips: the convex corner gets radius R, the reflex corner opposite it R - w
@@ -422,6 +495,8 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     const w = Math.hypot(b.P[0] - a.P[0], b.P[1] - a.P[1]) * Math.sin(a.ang / 2);
     const R = Math.min(full[i], radii[j] + w);
     if (R - w < 0.02 || R <= radii[i]) continue;
+    // nothing else may come into the strip next to the arc (only its own far side, at w)
+    if (!arc_clear(a, R, w * 0.99, i)) continue;
     radii[i] = R; radii[j] = R - w;
   }
   return radii;
@@ -482,12 +557,12 @@ function build_loop(params, opts = {}) {
   const { cells } = params;
   if (!cells.length) return { errors: ['no_cells'] };
 
-  // compartment key per cell; hollow cells are void (outside the loop)
-  const hollow = cells.map((c) => !!c.hollow);
-  const comp = cells.map((c, i) => (c.group == null ? 'c' + i : 'g' + c.group) + (hollow[i] ? 'v' : 's'));
+  const g = build_graph(params);
+  // compartment key per face; hollow cells are void (outside the loop)
+  const hollow = g.faces.map((c) => !!c.hollow);
+  const comp = g.faces.map((c, i) => (c.group == null ? 'c' + i : 'g' + c.group) + (hollow[i] ? 'v' : 's'));
   const solid = (f) => f >= 0 && !hollow[f];
 
-  const g = build_graph(params);
   const verts = g.verts;
   // drop walls inside one compartment
   const edges = g.edges.filter((e) => !(e.left >= 0 && e.right >= 0 && comp[e.left] === comp[e.right]));
@@ -545,12 +620,18 @@ function build_loop(params, opts = {}) {
     return out;
   });
 
-  // vertex type: void point unless more ribs than slits end here
+  // vertex type: void point unless more ribs than slits end here.
+  // A tie where a divider ends can go either way (opts.tie_solid: vertices that are solid).
+  // As a void point the rib ends there; as a solid point the divider slit ends there.
+  // If a rib or a divider then ends on both sides, it closes a loop of its own: see the search below.
   let conflicts = 0;
+  const is_divider = (e) => e.left >= 0 && e.right >= 0 && g.faces[e.left].ci === g.faces[e.right].ci;
+  const tie_div = [];
   const vtype = verts.map((_, v) => {
-    let ns = 0, nr = 0;
-    for (const it of inc[v]) { const k = edges[it.ei].kind; if (k === 'slit') ns++; else if (k === 'rib') nr++; }
+    let ns = 0, nr = 0, nd = 0;
+    for (const it of inc[v]) { const e = edges[it.ei], k = e.kind; if (k === 'slit') { ns++; if (is_divider(e)) nd++; } else if (k === 'rib') nr++; }
     if (ns && nr) conflicts++;
+    if (nr && nr === ns && nd) { tie_div.push(v); return opts.tie_solid?.has(v) ? 'solid' : 'void'; }
     return nr > ns ? 'solid' : 'void';
   });
 
@@ -591,9 +672,10 @@ function build_loop(params, opts = {}) {
   if (t0.n < 0) return { errors };
 
   // join loops along a spanning tree; one switch per vertex
-  const uf = make_uf(t0.n);
+  let uf = make_uf(t0.n);
   const used = new Set();
   const merges = [];
+  const pair0 = new Map(pair);
   const at = (v, ei) => {
     const lst = ring[v], n = lst.length;
     const i = lst.findIndex((x) => x.ei === ei);
@@ -628,10 +710,46 @@ function build_loop(params, opts = {}) {
   const mid_y = (ei) => (verts[edges[ei].a][1] + verts[edges[ei].b][1]) / 2;
   const mid_x = (ei) => (verts[edges[ei].a][0] + verts[edges[ei].b][0]) / 2;
   doubles.sort((p, q) => (edges[p].kind === edges[q].kind ? 0 : edges[p].kind === 'slit' ? -1 : 1) || (Math.abs(mid_y(p) - mid_y(q)) > 1e-6 ? mid_y(q) - mid_y(p) : mid_x(p) - mid_x(q)));
-  for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) uncut(v, ei);
-  for (const clean of [true, false]) for (const ei of doubles) for (const v of [edges[ei].a, edges[ei].b]) if (cut(v, ei, clean)) break;
-
-  const t1 = trace();
+  const join = (order) => {
+    for (const ei of order) for (const v of [edges[ei].a, edges[ei].b]) uncut(v, ei);
+    for (const clean of [true, false]) for (const ei of order) for (const v of [edges[ei].a, edges[ei].b]) if (cut(v, ei, clean)) break;
+    return trace();
+  };
+  let t1 = join(doubles);
+  // the greedy order can use up the vertices that an enclosed part (dividers) needs:
+  // try other orders (fixed seed), from the same start
+  let seed = 1;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  for (let tries = 0; t1.n !== 1 && t1.n > 0 && tries < 40; tries++) {
+    pair.clear(); for (const [k, v] of pair0) pair.set(k, v);
+    used.clear(); merges.length = 0; uf = make_uf(t0.n);
+    const order = doubles.slice();
+    if (tries === 0) order.reverse();
+    else for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    t1 = join(order);
+  }
+  if (t1.n !== 1 && tie_div.length && !opts.tie_solid) {
+    // more than one loop: choose the ties at divider ends (greedy, fewest loops)
+    const loops_with = (set) => build_loop(params, { ...opts, topology_only: true, tie_solid: set }).loops;
+    let best = new Set(), best_n = t1.n;
+    for (const start of [new Set(), new Set(tie_div)]) {
+      let cur = start, cur_n = loops_with(cur);
+      for (;;) {
+        if (cur_n === 1) break;
+        let pick = null, pick_n = cur_n;
+        for (const v of tie_div) {
+          const nx = new Set(cur); if (nx.has(v)) nx.delete(v); else nx.add(v);
+          const n = loops_with(nx);
+          if (n > 0 && n < pick_n) { pick = nx; pick_n = n; }
+        }
+        if (!pick) break;
+        cur = pick; cur_n = pick_n;
+      }
+      if (cur_n > 0 && cur_n < best_n) { best = cur; best_n = cur_n; }
+      if (best_n === 1) break;
+    }
+    if (best_n === 1) return build_loop(params, { ...opts, tie_solid: best });
+  }
   if (t1.n !== 1) errors.push('multi_loops');
   // U-turns: lane ends paired with the other lane of the same wall
   let uturns = 0;
@@ -669,7 +787,14 @@ function build_loop(params, opts = {}) {
     if (end_point.has(k)) continue;
     const l1 = k >> 1, l2 = k2 >> 1, v = vert_of_end(k);
     if ((l1 >> 1) !== (l2 >> 1)) {
-      const P = intersect(lane_line(l1), lane_line(l2)) ?? verts[v];
+      const a1 = lane_line(l1), a2 = lane_line(l2);
+      let P = intersect(a1, a2);
+      if (!P) {
+        // parallel lanes (a divider in line with the next wall): one straight lane goes on,
+        // its corner is the foot of the vertex. Two parallel lanes side by side cannot join.
+        P = [verts[v][0] + a1.o[0], verts[v][1] + a1.o[1]];
+        if (Math.hypot(a2.o[0] - a1.o[0], a2.o[1] - a1.o[1]) > 1e-9) errors.push('internal');
+      }
       end_point.set(k, P); end_point.set(k2, P);
       continue;
     }
@@ -889,9 +1014,12 @@ function build_loop_taper(params, opts, top) {
 // nodes = solid compartments and solid-point vertices; edges = ribs and
 // "compartment touches a solid point". Loops = components + independent cycles.
 // U-turns = loops - 1 + vertices where a slit and a rib meet.
+// hol: per cell (index in params.cells); the estimate maps it to the faces.
 function make_estimator(params) {
-  const cells = params.cells, n = cells.length;
   const g = build_graph(params);
+  const cells = g.faces, n = cells.length;
+  const fc = Int32Array.from(cells.map((f) => (f.split ? -1 : f.ci))); // face -> cell (-1: always solid)
+  const hf = new Uint8Array(n);
   const nv = g.verts.length, ne = g.edges.length;
   // flat arrays (the estimate runs many thousand times)
   const ea = new Int32Array(ne), eb = new Int32Array(ne), el = new Int32Array(ne), er = new Int32Array(ne);
@@ -913,7 +1041,9 @@ function make_estimator(params) {
   const ek = new Uint8Array(ne), vsolid = new Uint8Array(nv);
   const total = n + nv + ne, parent = new Int32Array(total), used = new Uint8Array(total);
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
-  return (hol) => {
+  return (hol_cells) => {
+    for (let i = 0; i < n; i++) hf[i] = fc[i] >= 0 ? hol_cells[fc[i]] : 0;
+    const hol = hf;
     let singles = 0, conflicts = 0;
     for (let i = 0; i < ne; i++) {
       const a = el[i], b = er[i];
@@ -961,7 +1091,7 @@ function pick_no_uturns(params, opts = {}) {
   if (!n) return new Set();
   const est = make_estimator(params);
   const free = [];
-  cells.forEach((c, i) => { if (c.group == null) free.push(i); });
+  cells.forEach((c, i) => { if (c.group == null && !c.split) free.push(i); });
   const score = (h) => { const r = est(h); return r.uturns * 1000 - r.singles; };
   let seed = 12345;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -1071,7 +1201,10 @@ function self_intersections(poly) {
     const key = i * n + j; if (seen.has(key)) continue; seen.add(key);
     const [a, b] = segs[i], [c, d] = segs[j];
     const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
-    if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0)) && d1 * d2 < 0 && d3 * d4 < 0) hits.push([i, j]);
+    // collinear segments (a divider in line with the next wall) give round-off signs: not a crossing
+    const eps = 1e-9 * Math.hypot(b[0] - a[0], b[1] - a[1]) * Math.hypot(d[0] - c[0], d[1] - c[1]);
+    if (Math.min(Math.abs(d1), Math.abs(d2), Math.abs(d3), Math.abs(d4)) < eps) continue;
+    if (d1 * d2 < 0 && d3 * d4 < 0) hits.push([i, j]);
   }
   return hits;
 }
@@ -1311,29 +1444,29 @@ function check_manifold(mesh) {
 
 // ---------- i18n ----------
 const T = {
-de:{tp_box_info:(x,y)=>`≈ ${x}° in X, ${y}° in Y. Die Maße der Box stehen im Abschnitt „Box“.`,w_box_h:(h,b)=>`Der Organizer (${h}) ist höher als die Box (${b}).`,g_box:'Box',taper:'Neigung der Außenwände',tp_all:'Gemeinsam',tp_sides:'Je Seite',tp_box:'Nach Box',tp_angle:'Winkel (°)',tp_front:'Vorne ↓ (°)',tp_back:'Hinten ↑ (°)',tp_left:'Links ← (°)',tp_right:'Rechts → (°)',tp_hint:'0° = senkrecht. Plus: oben breiter, minus: oben schmaler. Bis 15° sicher, 15–25° nur mit guter Kühlung, über 25° gesperrt. Pfeile = Seite im Bild.',box_tw:'Breite oben (X)',box_td:'Tiefe oben (Y)',box_h:'Box-Höhe',s_lean:'Max. Wandneigung',s_top:'oben',w_taper:'Wände neigen sich über 15°: Kühlung auf Maximum, langsamer drucken. Ecken neigen sich stärker als die Seiten.',e_taper_max:'Wandneigung über 25°: im Vase-Modus nicht sicher druckbar. Winkel verkleinern.',e_taper_shrink:'Oben weniger als halb so groß wie unten. Winkel oder Höhe verkleinern.',e_taper_mismatch:'Interner Fehler (Neigung).',fillet:'Eckenradius (0 = aus)',w_nou:'Ohne Wenden',walls_hint_nou:'Volle und leere Waben wechseln sich ab wie im Original. Die Düse fährt ohne 180°-Wenden.',walls_hint_double:'Alle Innenwände aus zwei Linien: am stabilsten, aber mit vielen 180°-Wenden der Düse.',tip_nou:'Wände zwischen leerer und voller Wabe: eine Linie. Zwischen vollen und zwischen leeren Waben: zwei.',s_uturns:'Düsenwenden 180°',w_uturns:(n)=>`Ohne Wenden ging es hier nicht ganz: ${n} Wende(n) bleiben.`,link:'Link kopieren',link_ok:'Link kopiert. Wer ihn öffnet, sieht genau dieses Projekt.',link_manual:'Kopiere den Link aus dem Feld:',link_loaded:'Projekt aus dem Link geladen. Rückgängig stellt dein vorheriges Projekt wieder her.',link_bad:'Der Link ist ungültig.',reset:'Zurücksetzen',line_hint:'Im Vase-Modus ist eine breite Linie deutlich stabiler, z. B. 0,8–1,0 mm mit einer 0,4-Düse. Innenwände = 2 × Linie.',credit_a:'Inspiriert von',credit_b:'von E (@E_194722), lizenziert unter',credit_src:'Quellcode:',tip_light:'Wände zwischen leerer und voller Wabe: eine Linie. Zwischen vollen Waben: zwei. Außen: eine, bei leeren Waben eine Rippe aus zwei Linien.',walls:'Wände',w_light:'Leicht',w_double:'Alle doppelt',walls_hint:'Leicht: jede dritte Wabe ist hohl. Ihre Wände zu Nachbarwaben sind eine Linie, am Rand eine dünne Rippe. Weniger Material, schneller.',lg_hollow:'leere Wabe (einfache Wände)',s_hollow:'Leere Waben',lg_grp:'verbundene Waben (eine Farbe je Gruppe)',sizeby:'Größe festlegen über',sb_pitch:'Zellraster',sb_box:'Box-Innenmaß',box_w:'Breite unten (X)',box_d:'Tiefe unten (Y)',clr:'Spiel je Seite',shape:'Wabenform',f_reg:'Regelmäßig',f_str:'Gestreckt',s_pitch:'Zellraster X / Y',w_stretch:'Waben stark verzerrt (über 15 %).',v_print:'Druck',v_solid:'STL-Körper',title:'Hex-Organizer für Vase-Modus',lead:'Waben anklicken, verbinden oder entfernen. Die Seite baut eine einzige Kontur, die der Slicer im Spiral-Vase-Modus druckt.',del:'Entfernen',restore:'Wiederherstellen',merge:'Verbinden',split:'Trennen',clear:'Auswahl leeren',showpath:'Druckpfad',lg_sel:'ausgewählt',lg_path:'Düsenpfad (echte Linienbreite)',lg_off:'entfernte Zelle',g_grid:'Raster',rows:'Reihen',cols:'Spalten',pitch:'Zellraster (Mitte zu Mitte)',g_body:'Körper',height:'Höhe',base:'Boden',g_print:'Druck',line:'Linienbreite (wie im Slicer)',gap:'Schlitz',neckauto:'Steg automatisch (1,6 × Linienbreite + 0,15 mm)',neck:'Steg an Verbindungsstelle',stl:'STL herunterladen',save:'Projekt speichern',load:'Projekt laden',h3d:'3D-Vorschau',loading3d:'3D wird geladen …',htips:'Slicer-Einstellungen',
-hint:'Waben anklicken oder darüberziehen, um sie auszuwählen. Dann eine Aktion wählen. Tasten: M verbinden, Entf entfernen, Esc Auswahl leeren.',
+de:{divide:'Trennwände',tp_box_info:(x,y)=>`≈ ${x}° in X, ${y}° in Y. Die Maße der Box stehen im Abschnitt „Box“.`,w_box_h:(h,b)=>`Der Organizer (${h}) ist höher als die Box (${b}).`,g_box:'Box',taper:'Neigung der Außenwände',tp_all:'Gemeinsam',tp_sides:'Je Seite',tp_box:'Nach Box',tp_angle:'Winkel (°)',tp_front:'Vorne ↓ (°)',tp_back:'Hinten ↑ (°)',tp_left:'Links ← (°)',tp_right:'Rechts → (°)',tp_hint:'0° = senkrecht. Plus: oben breiter, minus: oben schmaler. Bis 15° sicher, 15–25° nur mit guter Kühlung, über 25° gesperrt. Pfeile = Seite im Bild.',box_tw:'Breite oben (X)',box_td:'Tiefe oben (Y)',box_h:'Box-Höhe',s_lean:'Max. Wandneigung',s_top:'oben',w_taper:'Wände neigen sich über 15°: Kühlung auf Maximum, langsamer drucken. Ecken neigen sich stärker als die Seiten.',e_taper_max:'Wandneigung über 25°: im Vase-Modus nicht sicher druckbar. Winkel verkleinern.',e_taper_shrink:'Oben weniger als halb so groß wie unten. Winkel oder Höhe verkleinern.',e_taper_mismatch:'Interner Fehler (Neigung).',fillet:'Eckenradius (0 = aus)',w_nou:'Ohne Wenden',walls_hint_nou:'Volle und leere Waben wechseln sich ab wie im Original. Die Düse fährt ohne 180°-Wenden.',walls_hint_double:'Alle Innenwände aus zwei Linien: am stabilsten, aber mit vielen 180°-Wenden der Düse.',tip_nou:'Wände zwischen leerer und voller Wabe: eine Linie. Zwischen vollen und zwischen leeren Waben: zwei.',s_uturns:'Düsenwenden 180°',w_uturns:(n)=>`Ohne Wenden ging es hier nicht ganz: ${n} Wende(n) bleiben.`,link:'Link kopieren',link_ok:'Link kopiert. Wer ihn öffnet, sieht genau dieses Projekt.',link_manual:'Kopiere den Link aus dem Feld:',link_loaded:'Projekt aus dem Link geladen. Rückgängig stellt dein vorheriges Projekt wieder her.',link_bad:'Der Link ist ungültig.',reset:'Zurücksetzen',line_hint:'Im Vase-Modus ist eine breite Linie deutlich stabiler, z. B. 0,8–1,0 mm mit einer 0,4-Düse. Innenwände = 2 × Linie.',credit_a:'Inspiriert von',credit_b:'von E (@E_194722), lizenziert unter',credit_src:'Quellcode:',tip_light:'Wände zwischen leerer und voller Wabe: eine Linie. Zwischen vollen Waben: zwei. Außen: eine, bei leeren Waben eine Rippe aus zwei Linien.',walls:'Wände',w_light:'Leicht',w_double:'Alle doppelt',walls_hint:'Leicht: jede dritte Wabe ist hohl. Ihre Wände zu Nachbarwaben sind eine Linie, am Rand eine dünne Rippe. Weniger Material, schneller.',lg_hollow:'leere Wabe (einfache Wände)',s_hollow:'Leere Waben',lg_grp:'verbundene Waben (eine Farbe je Gruppe)',sizeby:'Größe festlegen über',sb_pitch:'Zellraster',sb_box:'Box-Innenmaß',box_w:'Breite unten (X)',box_d:'Tiefe unten (Y)',clr:'Spiel je Seite',shape:'Wabenform',f_reg:'Regelmäßig',f_str:'Gestreckt',s_pitch:'Zellraster X / Y',w_stretch:'Waben stark verzerrt (über 15 %).',v_print:'Druck',v_solid:'STL-Körper',title:'Hex-Organizer für Vase-Modus',lead:'Waben anklicken, verbinden oder entfernen. Die Seite baut eine einzige Kontur, die der Slicer im Spiral-Vase-Modus druckt.',del:'Entfernen',restore:'Wiederherstellen',merge:'Verbinden',split:'Trennen',clear:'Auswahl leeren',showpath:'Druckpfad',lg_sel:'ausgewählt',lg_path:'Düsenpfad (echte Linienbreite)',lg_off:'entfernte Zelle',g_grid:'Raster',rows:'Reihen',cols:'Spalten',pitch:'Zellraster (Mitte zu Mitte)',g_body:'Körper',height:'Höhe',base:'Boden',g_print:'Druck',line:'Linienbreite (wie im Slicer)',gap:'Schlitz',neckauto:'Steg automatisch (1,6 × Linienbreite + 0,15 mm)',neck:'Steg an Verbindungsstelle',stl:'STL herunterladen',save:'Projekt speichern',load:'Projekt laden',h3d:'3D-Vorschau',loading3d:'3D wird geladen …',htips:'Slicer-Einstellungen',
+hint:'Waben anklicken oder darüberziehen, um sie auszuwählen. Dann eine Aktion wählen. Tasten: M verbinden, D Trennwände (jeder Druck: nächste Form), Entf entfernen, Esc Auswahl leeren.',
 ok:'Druckbar: eine Kontur',err:'Nicht druckbar',warn:'Hinweis',
 e_hollow_touch:'Zwei leere Waben berühren sich.',e_no_cells:'Keine Zellen vorhanden.',e_island:'Alle Zellen müssen über Wände zusammenhängen. Eine verbundene Gruppe darf keine Zelle umschließen.',e_multi_loops:'Die Kontur zerfällt in mehrere Teile.',e_too_small:'Zellen zu klein für diesen Steg. Zellraster vergrößern oder Linienbreite verkleinern.',e_internal:'Interner Fehler.',e_neck:(m)=>`Steg zu schmal: mindestens ${m} (1,6 × Linienbreite). Sonst entfernt der Slicer ihn, und die Kontur zerfällt.`,e_perim:n=>`Slicer-Simulation: Perimeter zerfällt in ${n} Teile.`,w_gap:'Schlitz unter 0,1 mm: der Slicer kann ihn schließen (Slice gap closing radius).',w_merge:'Auswahl ist nicht zusammenhängend: jede zusammenhängende Teilgruppe wird einzeln verbunden.',
 s_size:'Außenmaße',s_walls:'Wände außen / innen',s_inner:'Nutzbare Zellweite',s_neck:'Steg / Spalt am Stoß',s_cells:'Zellen / Fächer',s_tris:'Dreiecke',
 dl_na:'Download ist in dieser Ansicht nicht verfügbar. Öffne die Seite in claude.ai.',dl_no:'Download abgelehnt.',dl_ok:'Gespeichert.',load_bad:'Datei konnte nicht gelesen werden.',no3d:'3D-Vorschau nicht verfügbar (Bibliothek nicht geladen).',
 tips:(b,l,g,n)=>[`Spiral-Vase-Modus einschalten.`,`Linienbreite im Slicer = <code>${l}</code>, wie hier eingestellt.`,`Untere Schichten (Bottom shell layers), Boden <code>${b}</code>: ${n('bei')}.`,`„Slice gap closing radius“ (PrusaSlicer, Orca, Creality Print) muss kleiner als <code>${g}</code> sein (halber Schlitz). Standard 0,049 mm passt.`,`Innenwände entstehen aus zwei Linien, Außenwände aus einer.`]},
-en:{tp_box_info:(x,y)=>`≈ ${x}° in X, ${y}° in Y. Set the box size in the “Box” section.`,w_box_h:(h,b)=>`The organizer (${h}) is taller than the box (${b}).`,g_box:'Box',taper:'Outer wall slope',tp_all:'Common',tp_sides:'Per side',tp_box:'From box',tp_angle:'Angle (°)',tp_front:'Front ↓ (°)',tp_back:'Back ↑ (°)',tp_left:'Left ← (°)',tp_right:'Right → (°)',tp_hint:'0° = vertical. Plus: wider at the top, minus: narrower. Up to 15° is safe, 15–25° only with good cooling, over 25° is blocked. Arrows = side in the editor.',box_tw:'Width at the top (X)',box_td:'Depth at the top (Y)',box_h:'Box height',s_lean:'Max. wall slope',s_top:'top',w_taper:'Walls slope more than 15°: set cooling to maximum, print slower. Corners slope more than the sides.',e_taper_max:'Wall slope over 25°: not safe to print in vase mode. Decrease the angle.',e_taper_shrink:'The top is less than half the size of the bottom. Decrease the angle or the height.',e_taper_mismatch:'Internal error (slope).',fillet:'Corner radius (0 = off)',w_nou:'No U-turns',walls_hint_nou:'Solid and hollow cells alternate like in the original. The nozzle never turns back 180°.',walls_hint_double:'All inner walls are two lines: strongest, but with many 180° nozzle U-turns.',tip_nou:'Walls between a hollow and a solid cell: one line. Between solid cells and between hollow cells: two.',s_uturns:'Nozzle U-turns',w_uturns:(n)=>`This layout cannot avoid all U-turns: ${n} left.`,link:'Copy link',link_ok:'Link copied. Anyone who opens it sees exactly this project.',link_manual:'Copy the link from the field:',link_loaded:'Project loaded from the link. Undo brings your previous project back.',link_bad:'The link is not valid.',reset:'Reset settings',line_hint:'In vase mode a wide line is much stronger, e.g. 0.8–1.0 mm with a 0.4 nozzle. Inner walls = 2 × line.',credit_a:'Inspired by',credit_b:'by E (@E_194722), licensed under',credit_src:'Source code:',tip_light:'Walls between a hollow and a solid cell: one line. Between solid cells: two. Outside: one, at hollow cells a rib of two lines.',walls:'Walls',w_light:'Light',w_double:'All double',walls_hint:'Light: every third cell is hollow. Its walls to neighbour cells are one line, at the edge a thin rib. Less plastic, faster.',lg_hollow:'hollow cell (single walls)',s_hollow:'Hollow cells',lg_grp:'merged cells (one colour per group)',sizeby:'Set size by',sb_pitch:'Cell pitch',sb_box:'Box inner size',box_w:'Width at the bottom (X)',box_d:'Depth at the bottom (Y)',clr:'Clearance per side',shape:'Cell shape',f_reg:'Regular',f_str:'Stretched',s_pitch:'Cell pitch X / Y',w_stretch:'Cells strongly distorted (over 15 %).',v_print:'Print',v_solid:'STL body',title:'Hex organizer for vase mode',lead:'Click cells to merge or remove them. The page builds one single contour that the slicer prints in spiral vase mode.',del:'Remove',restore:'Restore',merge:'Merge',split:'Split',clear:'Clear selection',showpath:'Print path',lg_sel:'selected',lg_path:'nozzle path (true line width)',lg_off:'removed cell',g_grid:'Grid',rows:'Rows',cols:'Columns',pitch:'Cell pitch (center to center)',g_body:'Body',height:'Height',base:'Floor',g_print:'Print',line:'Line width (as in slicer)',gap:'Slit',neckauto:'Auto neck (1.6 × line width + 0.15 mm)',neck:'Neck at joints',stl:'Download STL',save:'Save project',load:'Load project',h3d:'3D preview',loading3d:'Loading 3D …',htips:'Slicer settings',
-hint:'Click or drag over cells to select them. Then choose an action. Keys: M merge, Delete remove, Esc clear selection.',
+en:{divide:'Dividers',tp_box_info:(x,y)=>`≈ ${x}° in X, ${y}° in Y. Set the box size in the “Box” section.`,w_box_h:(h,b)=>`The organizer (${h}) is taller than the box (${b}).`,g_box:'Box',taper:'Outer wall slope',tp_all:'Common',tp_sides:'Per side',tp_box:'From box',tp_angle:'Angle (°)',tp_front:'Front ↓ (°)',tp_back:'Back ↑ (°)',tp_left:'Left ← (°)',tp_right:'Right → (°)',tp_hint:'0° = vertical. Plus: wider at the top, minus: narrower. Up to 15° is safe, 15–25° only with good cooling, over 25° is blocked. Arrows = side in the editor.',box_tw:'Width at the top (X)',box_td:'Depth at the top (Y)',box_h:'Box height',s_lean:'Max. wall slope',s_top:'top',w_taper:'Walls slope more than 15°: set cooling to maximum, print slower. Corners slope more than the sides.',e_taper_max:'Wall slope over 25°: not safe to print in vase mode. Decrease the angle.',e_taper_shrink:'The top is less than half the size of the bottom. Decrease the angle or the height.',e_taper_mismatch:'Internal error (slope).',fillet:'Corner radius (0 = off)',w_nou:'No U-turns',walls_hint_nou:'Solid and hollow cells alternate like in the original. The nozzle never turns back 180°.',walls_hint_double:'All inner walls are two lines: strongest, but with many 180° nozzle U-turns.',tip_nou:'Walls between a hollow and a solid cell: one line. Between solid cells and between hollow cells: two.',s_uturns:'Nozzle U-turns',w_uturns:(n)=>`This layout cannot avoid all U-turns: ${n} left.`,link:'Copy link',link_ok:'Link copied. Anyone who opens it sees exactly this project.',link_manual:'Copy the link from the field:',link_loaded:'Project loaded from the link. Undo brings your previous project back.',link_bad:'The link is not valid.',reset:'Reset settings',line_hint:'In vase mode a wide line is much stronger, e.g. 0.8–1.0 mm with a 0.4 nozzle. Inner walls = 2 × line.',credit_a:'Inspired by',credit_b:'by E (@E_194722), licensed under',credit_src:'Source code:',tip_light:'Walls between a hollow and a solid cell: one line. Between solid cells: two. Outside: one, at hollow cells a rib of two lines.',walls:'Walls',w_light:'Light',w_double:'All double',walls_hint:'Light: every third cell is hollow. Its walls to neighbour cells are one line, at the edge a thin rib. Less plastic, faster.',lg_hollow:'hollow cell (single walls)',s_hollow:'Hollow cells',lg_grp:'merged cells (one colour per group)',sizeby:'Set size by',sb_pitch:'Cell pitch',sb_box:'Box inner size',box_w:'Width at the bottom (X)',box_d:'Depth at the bottom (Y)',clr:'Clearance per side',shape:'Cell shape',f_reg:'Regular',f_str:'Stretched',s_pitch:'Cell pitch X / Y',w_stretch:'Cells strongly distorted (over 15 %).',v_print:'Print',v_solid:'STL body',title:'Hex organizer for vase mode',lead:'Click cells to merge or remove them. The page builds one single contour that the slicer prints in spiral vase mode.',del:'Remove',restore:'Restore',merge:'Merge',split:'Split',clear:'Clear selection',showpath:'Print path',lg_sel:'selected',lg_path:'nozzle path (true line width)',lg_off:'removed cell',g_grid:'Grid',rows:'Rows',cols:'Columns',pitch:'Cell pitch (center to center)',g_body:'Body',height:'Height',base:'Floor',g_print:'Print',line:'Line width (as in slicer)',gap:'Slit',neckauto:'Auto neck (1.6 × line width + 0.15 mm)',neck:'Neck at joints',stl:'Download STL',save:'Save project',load:'Load project',h3d:'3D preview',loading3d:'Loading 3D …',htips:'Slicer settings',
+hint:'Click or drag over cells to select them. Then choose an action. Keys: M merge, D dividers (each press: next shape), Delete remove, Esc clear selection.',
 ok:'Printable: one contour',err:'Not printable',warn:'Note',
 e_hollow_touch:'Two hollow cells touch.',e_no_cells:'No cells.',e_island:'All cells must connect through walls. A merged group must not enclose a cell.',e_multi_loops:'The contour splits into several parts.',e_too_small:'Cells too small for this neck. Increase the pitch or decrease the line width.',e_internal:'Internal error.',e_neck:(m)=>`Neck too narrow: at least ${m} (1.6 × line width). Else the slicer removes it, and the contour breaks.`,e_perim:n=>`Slicer simulation: perimeter splits into ${n} parts.`,w_gap:'Slit below 0.1 mm: the slicer can close it (slice gap closing radius).',w_merge:'Selection is not contiguous: each contiguous part is merged separately.',
 s_size:'Outer size',s_walls:'Walls outer / inner',s_inner:'Usable cell width',s_neck:'Neck / gap at joint',s_cells:'Cells / compartments',s_tris:'Triangles',
 dl_na:'Download is not available in this view. Open the page in claude.ai.',dl_no:'Download declined.',dl_ok:'Saved.',load_bad:'Could not read the file.',no3d:'3D preview not available (library did not load).',
 tips:(b,l,g,n)=>[`Turn on spiral vase mode.`,`Line width in the slicer = <code>${l}</code>, as set here.`,`Bottom shell layers for the <code>${b}</code> floor: ${n('at')}.`,`“Slice gap closing radius” (PrusaSlicer, Orca, Creality Print) must be smaller than <code>${g}</code> (half the slit). The default 0.049 mm works.`,`Inner walls are two lines, outer walls one line.`]},
-uk:{tp_box_info:(x,y)=>`≈ ${x}° по X, ${y}° по Y. Розміри коробки — у розділі «Коробка».`,w_box_h:(h,b)=>`Органайзер (${h}) вищий за коробку (${b}).`,g_box:'Коробка',taper:'Нахил зовнішніх стінок',tp_all:'Спільний',tp_sides:'По сторонах',tp_box:'За коробкою',tp_angle:'Кут (°)',tp_front:'Перед ↓ (°)',tp_back:'Зад ↑ (°)',tp_left:'Ліво ← (°)',tp_right:'Право → (°)',tp_hint:'0° = вертикально. Плюс: зверху ширше, мінус: зверху вужче. До 15° безпечно, 15–25° лише з добрим охолодженням, понад 25° заблоковано. Стрілки = сторона на малюнку.',box_tw:'Ширина зверху (X)',box_td:'Глибина зверху (Y)',box_h:'Висота коробки',s_lean:'Макс. нахил стінки',s_top:'зверху',w_taper:'Стінки нахилені понад 15°: охолодження на максимум, друкуй повільніше. Кути нахилені більше, ніж сторони.',e_taper_max:'Нахил стінки понад 25°: у vase mode друкувати небезпечно. Зменш кут.',e_taper_shrink:'Зверху менше ніж половина розміру знизу. Зменш кут або висоту.',e_taper_mismatch:'Внутрішня помилка (нахил).',fillet:'Радіус заокруглення (0 = вимк.)',w_nou:'Без розворотів',walls_hint_nou:'Суцільні й порожні стільники чергуються, як в оригіналі. Сопло ніде не розвертається на 180°.',walls_hint_double:'Усі внутрішні стінки — дві лінії: найміцніше, але з багатьма розворотами сопла на 180°.',tip_nou:'Стінки між порожнім і суцільним стільником — одна лінія. Між суцільними та між порожніми — дві.',s_uturns:'Розвороти сопла',w_uturns:(n)=>`Для цієї розкладки не вдалося зовсім без розворотів: залишилось ${n}.`,link:'Скопіювати посилання',link_ok:'Посилання скопійовано. Хто його відкриє, побачить саме цей проєкт.',link_manual:'Скопіюй посилання з поля:',link_loaded:'Проєкт завантажено з посилання. Скасування поверне твій попередній проєкт.',link_bad:'Посилання недійсне.',reset:'Скинути налаштування',line_hint:'У vase mode широка лінія помітно міцніша, напр. 0,8–1,0 мм із соплом 0,4. Внутрішні стінки = 2 × лінія.',credit_a:'За мотивами моделі',credit_b:'від E (@E_194722), ліцензія',credit_src:'Вихідний код:',tip_light:'Стінки між порожнім і суцільним стільником — одна лінія. Між суцільними — дві. Зовнішні — одна, біля порожніх стільників — ребро з двох ліній.',walls:'Стінки',w_light:'Полегшені',w_double:'Усі подвійні',walls_hint:'Полегшені: кожен третій стільник порожній. Його стінки до сусідів — одна лінія, на краю — тонке ребро. Менше пластику, швидше.',lg_hollow:'порожній стільник (одинарні стінки)',s_hollow:'Порожні стільники',lg_grp:'об’єднані стільники (свій колір для кожної групи)',sizeby:'Розмір задається через',sb_pitch:'Крок стільників',sb_box:'Розмір коробки',box_w:'Ширина по дну (X)',box_d:'Глибина по дну (Y)',clr:'Зазор з кожного боку',shape:'Форма стільників',f_reg:'Правильні',f_str:'Розтягнуті',s_pitch:'Крок стільників X / Y',w_stretch:'Стільники сильно спотворені (понад 15 %).',v_print:'Друк',v_solid:'Тіло STL',title:'Стільниковий органайзер для vase mode',lead:'Клацай по стільниках, щоб об’єднати або видалити їх. Сторінка будує один контур, який слайсер друкує в режимі спіральної вази.',del:'Видалити',restore:'Повернути',merge:'Об’єднати',split:'Розділити',clear:'Зняти вибір',showpath:'Шлях сопла',lg_sel:'вибрано',lg_path:'шлях сопла (реальна ширина лінії)',lg_off:'видалений стільник',g_grid:'Сітка',rows:'Ряди',cols:'Колонки',pitch:'Крок стільників (центр–центр)',g_body:'Корпус',height:'Висота',base:'Дно',g_print:'Друк',line:'Ширина лінії (як у слайсері)',gap:'Проріз',neckauto:'Перемичка авто (1,6 × ширина лінії + 0,15 мм)',neck:'Перемичка в стику',stl:'Завантажити STL',save:'Зберегти проєкт',load:'Відкрити проєкт',h3d:'3D-перегляд',loading3d:'Завантаження 3D …',htips:'Налаштування слайсера',
-hint:'Клацни по стільниках або проведи по них, щоб вибрати. Потім вибери дію. Клавіші: M — об’єднати, Delete — видалити, Esc — зняти вибір.',
+uk:{divide:'Перегородки',tp_box_info:(x,y)=>`≈ ${x}° по X, ${y}° по Y. Розміри коробки — у розділі «Коробка».`,w_box_h:(h,b)=>`Органайзер (${h}) вищий за коробку (${b}).`,g_box:'Коробка',taper:'Нахил зовнішніх стінок',tp_all:'Спільний',tp_sides:'По сторонах',tp_box:'За коробкою',tp_angle:'Кут (°)',tp_front:'Перед ↓ (°)',tp_back:'Зад ↑ (°)',tp_left:'Ліво ← (°)',tp_right:'Право → (°)',tp_hint:'0° = вертикально. Плюс: зверху ширше, мінус: зверху вужче. До 15° безпечно, 15–25° лише з добрим охолодженням, понад 25° заблоковано. Стрілки = сторона на малюнку.',box_tw:'Ширина зверху (X)',box_td:'Глибина зверху (Y)',box_h:'Висота коробки',s_lean:'Макс. нахил стінки',s_top:'зверху',w_taper:'Стінки нахилені понад 15°: охолодження на максимум, друкуй повільніше. Кути нахилені більше, ніж сторони.',e_taper_max:'Нахил стінки понад 25°: у vase mode друкувати небезпечно. Зменш кут.',e_taper_shrink:'Зверху менше ніж половина розміру знизу. Зменш кут або висоту.',e_taper_mismatch:'Внутрішня помилка (нахил).',fillet:'Радіус заокруглення (0 = вимк.)',w_nou:'Без розворотів',walls_hint_nou:'Суцільні й порожні стільники чергуються, як в оригіналі. Сопло ніде не розвертається на 180°.',walls_hint_double:'Усі внутрішні стінки — дві лінії: найміцніше, але з багатьма розворотами сопла на 180°.',tip_nou:'Стінки між порожнім і суцільним стільником — одна лінія. Між суцільними та між порожніми — дві.',s_uturns:'Розвороти сопла',w_uturns:(n)=>`Для цієї розкладки не вдалося зовсім без розворотів: залишилось ${n}.`,link:'Скопіювати посилання',link_ok:'Посилання скопійовано. Хто його відкриє, побачить саме цей проєкт.',link_manual:'Скопіюй посилання з поля:',link_loaded:'Проєкт завантажено з посилання. Скасування поверне твій попередній проєкт.',link_bad:'Посилання недійсне.',reset:'Скинути налаштування',line_hint:'У vase mode широка лінія помітно міцніша, напр. 0,8–1,0 мм із соплом 0,4. Внутрішні стінки = 2 × лінія.',credit_a:'За мотивами моделі',credit_b:'від E (@E_194722), ліцензія',credit_src:'Вихідний код:',tip_light:'Стінки між порожнім і суцільним стільником — одна лінія. Між суцільними — дві. Зовнішні — одна, біля порожніх стільників — ребро з двох ліній.',walls:'Стінки',w_light:'Полегшені',w_double:'Усі подвійні',walls_hint:'Полегшені: кожен третій стільник порожній. Його стінки до сусідів — одна лінія, на краю — тонке ребро. Менше пластику, швидше.',lg_hollow:'порожній стільник (одинарні стінки)',s_hollow:'Порожні стільники',lg_grp:'об’єднані стільники (свій колір для кожної групи)',sizeby:'Розмір задається через',sb_pitch:'Крок стільників',sb_box:'Розмір коробки',box_w:'Ширина по дну (X)',box_d:'Глибина по дну (Y)',clr:'Зазор з кожного боку',shape:'Форма стільників',f_reg:'Правильні',f_str:'Розтягнуті',s_pitch:'Крок стільників X / Y',w_stretch:'Стільники сильно спотворені (понад 15 %).',v_print:'Друк',v_solid:'Тіло STL',title:'Стільниковий органайзер для vase mode',lead:'Клацай по стільниках, щоб об’єднати або видалити їх. Сторінка будує один контур, який слайсер друкує в режимі спіральної вази.',del:'Видалити',restore:'Повернути',merge:'Об’єднати',split:'Розділити',clear:'Зняти вибір',showpath:'Шлях сопла',lg_sel:'вибрано',lg_path:'шлях сопла (реальна ширина лінії)',lg_off:'видалений стільник',g_grid:'Сітка',rows:'Ряди',cols:'Колонки',pitch:'Крок стільників (центр–центр)',g_body:'Корпус',height:'Висота',base:'Дно',g_print:'Друк',line:'Ширина лінії (як у слайсері)',gap:'Проріз',neckauto:'Перемичка авто (1,6 × ширина лінії + 0,15 мм)',neck:'Перемичка в стику',stl:'Завантажити STL',save:'Зберегти проєкт',load:'Відкрити проєкт',h3d:'3D-перегляд',loading3d:'Завантаження 3D …',htips:'Налаштування слайсера',
+hint:'Клацни по стільниках або проведи по них, щоб вибрати. Потім вибери дію. Клавіші: M — об’єднати, D — перегородки (кожне натискання — наступна форма), Delete — видалити, Esc — зняти вибір.',
 ok:'Друкується: один контур',err:'Не друкується',warn:'Зауваження',
 e_hollow_touch:'Два порожні стільники торкаються.',e_no_cells:'Немає стільників.',e_island:'Усі стільники мають з’єднуватися стінками. Об’єднана група не повинна оточувати стільник.',e_multi_loops:'Контур розпадається на частини.',e_too_small:'Стільники замалі для цієї перемички. Збільш крок або зменш ширину лінії.',e_internal:'Внутрішня помилка.',e_neck:(m)=>`Перемичка замала: щонайменше ${m} (1,6 × ширина лінії). Інакше слайсер її прибере, і контур розпадеться.`,e_perim:n=>`Симуляція слайсера: периметр розпадається на ${n} частин.`,w_gap:'Проріз менше 0,1 мм: слайсер може його закрити (slice gap closing radius).',w_merge:'Вибір не суцільний: кожна суцільна частина об’єднується окремо.',
 s_size:'Габарити',s_walls:'Стінки зовн. / внутр.',s_inner:'Корисна ширина стільника',s_neck:'Перемичка / щілина в стику',s_cells:'Стільники / відсіки',s_tris:'Трикутники',
 dl_na:'Завантаження в цьому вікні недоступне. Відкрий сторінку в claude.ai.',dl_no:'Завантаження відхилено.',dl_ok:'Збережено.',load_bad:'Не вдалося прочитати файл.',no3d:'3D-перегляд недоступний (бібліотека не завантажилася).',
 tips:(b,l,g,n)=>[`Увімкни режим спіральної вази.`,`Ширина лінії в слайсері = <code>${l}</code>, як тут.`,`Нижні шари (Bottom shell layers) для дна <code>${b}</code>: ${n('при шарі')}.`,`«Slice gap closing radius» (PrusaSlicer, Orca, Creality Print) менше за <code>${g}</code> (половина прорізу). Стандартні 0,049 мм підходять.`,`Внутрішні стінки — дві лінії, зовнішні — одна.`]},
-ru:{tp_box_info:(x,y)=>`≈ ${x}° по X, ${y}° по Y. Размеры коробки — в разделе «Коробка».`,w_box_h:(h,b)=>`Органайзер (${h}) выше коробки (${b}).`,g_box:'Коробка',taper:'Наклон внешних стенок',tp_all:'Общий',tp_sides:'По сторонам',tp_box:'По коробке',tp_angle:'Угол (°)',tp_front:'Перед ↓ (°)',tp_back:'Зад ↑ (°)',tp_left:'Лево ← (°)',tp_right:'Право → (°)',tp_hint:'0° = вертикально. Плюс: сверху шире, минус: сверху уже. До 15° безопасно, 15–25° только с хорошим обдувом, больше 25° заблокировано. Стрелки = сторона на рисунке.',box_tw:'Ширина сверху (X)',box_td:'Глубина сверху (Y)',box_h:'Высота коробки',s_lean:'Макс. наклон стенки',s_top:'сверху',w_taper:'Стенки наклонены больше 15°: обдув на максимум, печатай медленнее. Углы наклонены сильнее, чем стороны.',e_taper_max:'Наклон стенки больше 25°: в vase mode печатать небезопасно. Уменьши угол.',e_taper_shrink:'Сверху меньше половины размера снизу. Уменьши угол или высоту.',e_taper_mismatch:'Внутренняя ошибка (наклон).',fillet:'Радиус скругления (0 = выкл.)',w_nou:'Без разворотов',walls_hint_nou:'Сплошные и пустые соты чередуются, как в оригинале. Сопло нигде не разворачивается на 180°.',walls_hint_double:'Все внутренние стенки — две линии: прочнее всего, но с множеством разворотов сопла на 180°.',tip_nou:'Стенки между пустой и сплошной сотой — одна линия. Между сплошными и между пустыми — две.',s_uturns:'Развороты сопла',w_uturns:(n)=>`Для этой раскладки не удалось совсем без разворотов: осталось ${n}.`,link:'Скопировать ссылку',link_ok:'Ссылка скопирована. Кто её откроет, увидит именно этот проект.',link_manual:'Скопируй ссылку из поля:',link_loaded:'Проект загружен из ссылки. Отмена вернёт твой прежний проект.',link_bad:'Ссылка недействительна.',reset:'Сбросить настройки',line_hint:'В vase mode широкая линия заметно прочнее, например 0,8–1,0 мм на сопле 0,4. Внутренние стенки = 2 × линия.',credit_a:'По мотивам модели',credit_b:'от E (@E_194722), лицензия',credit_src:'Исходный код:',tip_light:'Стенки между пустой и сплошной сотой — одна линия. Между сплошными — две. Наружные — одна, у пустых сот — ребро из двух линий.',walls:'Стенки',w_light:'Облегчённые',w_double:'Все двойные',walls_hint:'Облегчённые: каждая третья сота пустая. Её стенки к соседям — одна линия, на краю — тонкое ребро. Меньше пластика, быстрее.',lg_hollow:'пустая сота (одинарные стенки)',s_hollow:'Пустые соты',lg_grp:'объединённые соты (свой цвет у каждой группы)',sizeby:'Размер задаётся через',sb_pitch:'Шаг сот',sb_box:'Размер коробки',box_w:'Ширина по дну (X)',box_d:'Глубина по дну (Y)',clr:'Зазор с каждой стороны',shape:'Форма сот',f_reg:'Правильные',f_str:'Растянутые',s_pitch:'Шаг сот X / Y',w_stretch:'Соты сильно искажены (больше 15 %).',v_print:'Печать',v_solid:'Тело STL',title:'Сотовый органайзер для vase mode',lead:'Кликай по сотам, чтобы объединить или удалить их. Страница строит один контур, который слайсер печатает в режиме спиральной вазы.',del:'Удалить',restore:'Вернуть',merge:'Объединить',split:'Разделить',clear:'Снять выбор',showpath:'Путь сопла',lg_sel:'выбрано',lg_path:'путь сопла (реальная ширина линии)',lg_off:'удалённая сота',g_grid:'Сетка',rows:'Ряды',cols:'Колонки',pitch:'Шаг сот (центр–центр)',g_body:'Корпус',height:'Высота',base:'Дно',g_print:'Печать',line:'Ширина линии (как в слайсере)',gap:'Прорезь',neckauto:'Перемычка авто (1,6 × ширина линии + 0,15 мм)',neck:'Перемычка в стыке',stl:'Скачать STL',save:'Сохранить проект',load:'Загрузить проект',h3d:'3D-превью',loading3d:'Загрузка 3D …',htips:'Настройки слайсера',
-hint:'Кликни по сотам или проведи по ним, чтобы выбрать. Потом выбери действие. Клавиши: M — объединить, Delete — удалить, Esc — снять выбор.',
+ru:{divide:'Перегородки',tp_box_info:(x,y)=>`≈ ${x}° по X, ${y}° по Y. Размеры коробки — в разделе «Коробка».`,w_box_h:(h,b)=>`Органайзер (${h}) выше коробки (${b}).`,g_box:'Коробка',taper:'Наклон внешних стенок',tp_all:'Общий',tp_sides:'По сторонам',tp_box:'По коробке',tp_angle:'Угол (°)',tp_front:'Перед ↓ (°)',tp_back:'Зад ↑ (°)',tp_left:'Лево ← (°)',tp_right:'Право → (°)',tp_hint:'0° = вертикально. Плюс: сверху шире, минус: сверху уже. До 15° безопасно, 15–25° только с хорошим обдувом, больше 25° заблокировано. Стрелки = сторона на рисунке.',box_tw:'Ширина сверху (X)',box_td:'Глубина сверху (Y)',box_h:'Высота коробки',s_lean:'Макс. наклон стенки',s_top:'сверху',w_taper:'Стенки наклонены больше 15°: обдув на максимум, печатай медленнее. Углы наклонены сильнее, чем стороны.',e_taper_max:'Наклон стенки больше 25°: в vase mode печатать небезопасно. Уменьши угол.',e_taper_shrink:'Сверху меньше половины размера снизу. Уменьши угол или высоту.',e_taper_mismatch:'Внутренняя ошибка (наклон).',fillet:'Радиус скругления (0 = выкл.)',w_nou:'Без разворотов',walls_hint_nou:'Сплошные и пустые соты чередуются, как в оригинале. Сопло нигде не разворачивается на 180°.',walls_hint_double:'Все внутренние стенки — две линии: прочнее всего, но с множеством разворотов сопла на 180°.',tip_nou:'Стенки между пустой и сплошной сотой — одна линия. Между сплошными и между пустыми — две.',s_uturns:'Развороты сопла',w_uturns:(n)=>`Для этой раскладки не удалось совсем без разворотов: осталось ${n}.`,link:'Скопировать ссылку',link_ok:'Ссылка скопирована. Кто её откроет, увидит именно этот проект.',link_manual:'Скопируй ссылку из поля:',link_loaded:'Проект загружен из ссылки. Отмена вернёт твой прежний проект.',link_bad:'Ссылка недействительна.',reset:'Сбросить настройки',line_hint:'В vase mode широкая линия заметно прочнее, например 0,8–1,0 мм на сопле 0,4. Внутренние стенки = 2 × линия.',credit_a:'По мотивам модели',credit_b:'от E (@E_194722), лицензия',credit_src:'Исходный код:',tip_light:'Стенки между пустой и сплошной сотой — одна линия. Между сплошными — две. Наружные — одна, у пустых сот — ребро из двух линий.',walls:'Стенки',w_light:'Облегчённые',w_double:'Все двойные',walls_hint:'Облегчённые: каждая третья сота пустая. Её стенки к соседям — одна линия, на краю — тонкое ребро. Меньше пластика, быстрее.',lg_hollow:'пустая сота (одинарные стенки)',s_hollow:'Пустые соты',lg_grp:'объединённые соты (свой цвет у каждой группы)',sizeby:'Размер задаётся через',sb_pitch:'Шаг сот',sb_box:'Размер коробки',box_w:'Ширина по дну (X)',box_d:'Глубина по дну (Y)',clr:'Зазор с каждой стороны',shape:'Форма сот',f_reg:'Правильные',f_str:'Растянутые',s_pitch:'Шаг сот X / Y',w_stretch:'Соты сильно искажены (больше 15 %).',v_print:'Печать',v_solid:'Тело STL',title:'Сотовый органайзер для vase mode',lead:'Кликай по сотам, чтобы объединить или удалить их. Страница строит один контур, который слайсер печатает в режиме спиральной вазы.',del:'Удалить',restore:'Вернуть',merge:'Объединить',split:'Разделить',clear:'Снять выбор',showpath:'Путь сопла',lg_sel:'выбрано',lg_path:'путь сопла (реальная ширина линии)',lg_off:'удалённая сота',g_grid:'Сетка',rows:'Ряды',cols:'Колонки',pitch:'Шаг сот (центр–центр)',g_body:'Корпус',height:'Высота',base:'Дно',g_print:'Печать',line:'Ширина линии (как в слайсере)',gap:'Прорезь',neckauto:'Перемычка авто (1,6 × ширина линии + 0,15 мм)',neck:'Перемычка в стыке',stl:'Скачать STL',save:'Сохранить проект',load:'Загрузить проект',h3d:'3D-превью',loading3d:'Загрузка 3D …',htips:'Настройки слайсера',
+hint:'Кликни по сотам или проведи по ним, чтобы выбрать. Потом выбери действие. Клавиши: M — объединить, D — перегородки (каждое нажатие — следующая форма), Delete — удалить, Esc — снять выбор.',
 ok:'Печатается: один контур',err:'Не печатается',warn:'Замечание',
 e_hollow_touch:'Две пустые соты касаются.',e_no_cells:'Нет сот.',e_island:'Все соты должны соединяться стенками. Объединённая группа не должна окружать соту.',e_multi_loops:'Контур распадается на части.',e_too_small:'Соты слишком малы для этой перемычки. Увеличь шаг или уменьши ширину линии.',e_internal:'Внутренняя ошибка.',e_neck:(m)=>`Перемычка слишком узкая: не меньше ${m} (1,6 × ширина линии). Иначе слайсер её уберёт, и контур распадётся.`,e_perim:n=>`Симуляция слайсера: периметр распадается на ${n} частей.`,w_gap:'Прорезь меньше 0,1 мм: слайсер может её закрыть (slice gap closing radius).',w_merge:'Выбор не сплошной: каждая сплошная часть объединяется отдельно.',
 s_size:'Габариты',s_walls:'Стенки наруж. / внутр.',s_inner:'Полезная ширина соты',s_neck:'Перемычка / щель в стыке',s_cells:'Соты / отсеки',s_tris:'Треугольники',
@@ -1432,7 +1565,7 @@ let nou_cache = { key: null, set: new Set() };
 const corners = (r, c) => cell_corners(r, c, G.pitch).map(([x, y]) => [x * G.kx, y * G.ky]);
 function compute() {
   const all = [];
-  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) { const x = cell(r, c); if (x.on) all.push({ r, c, group: x.g }); }
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) { const x = cell(r, c); if (x.on) all.push({ r, c, group: x.g, split: x.g == null ? x.sp ?? null : null }); }
   const errs = [], warns = [];
   G = geom();
   // light walls: hollow cells are outside the loop but keep their floor
@@ -1551,6 +1684,12 @@ function draw2d() {
     const cls = 'c' + (x.on ? '' : ' off') + (sel.has(k) ? ' sel' : '');
     const st = x.on && x.g != null ? ` style="fill:hsl(${hue(x.g)} 70% 60% / .35)"` : '';
     s += `<polygon class="${cls}" data-k="${k}"${st} points="${corners(r, c).map(pt).join(' ')}"/>`;
+    if (x.on && x.g == null && x.sp) {
+      // dividers: lines from corner to corner or from the centre
+      const cs = corners(r, c), c0 = cell_center(r, c, G.pitch), cc = [c0[0] * G.kx, c0[1] * G.ky], m = +x.sp[1];
+      const segs = x.sp[0] === 'h' ? [[cs[m], cs[m + 3]]] : [0, 2, 4].map((d) => [cc, cs[(m + d) % 6]]);
+      for (const [a, b] of segs) plus += `<line class="dv" x1="${a[0].toFixed(3)}" y1="${(-a[1]).toFixed(3)}" x2="${b[0].toFixed(3)}" y2="${(-b[1]).toFixed(3)}"/>`;
+    }
     if (x.on && H.has(k)) {
       // hollow cell: small inner hexagon
       const c0 = cell_center(r, c, G.pitch), cx = c0[0] * G.kx, cy = c0[1] * G.ky;
@@ -1596,7 +1735,7 @@ function show_status(res) {
     ...(TP ? [[t('s_lean'), TP.lean ? `${TP.lean.toLocaleString(ui.lang, { maximumFractionDigits: 1 })}°` : '–']] : []),
     [t('s_inner'), `≈ ${fmt(G.pitch * Math.min(G.kx, G.ky) - 2 * S.line, 1)}${u()}`],
     [t('s_neck'), `${fmt(neck_mm())} / ≈ ${fmt(Math.max(0, neck_mm() - S.line))}${u()}`],
-    [t('s_cells'), `${res.all.length} / ${groups.size + H.size}`],
+    [t('s_cells'), `${res.all.length} / ${groups.size + H.size + res.all.reduce((a, x) => a + cell_parts(x.split).length - 1, 0)}`],
     ...(S.walls !== 'double' ? [[t('s_hollow'), String(H.size)]] : []),
     [t('s_uturns'), R?.uturns != null && !R.errors?.length ? String(R.uturns) : '–'],
     [t('s_tris'), M ? (M.tri.length / 3).toLocaleString(ui.lang) : '–'],
@@ -1663,6 +1802,7 @@ function sync_buttons() {
   const i = sel_info();
   document.getElementById('merge').disabled = i.on < 2;
   document.getElementById('split').disabled = i.grouped === 0;
+  document.getElementById('divide').disabled = i.on === 0;
   const tg = document.getElementById('toggle');
   tg.disabled = i.on + i.off === 0;
   tg.textContent = i.on === 0 && i.off > 0 ? t('restore') : t('del');
@@ -1682,7 +1822,7 @@ document.getElementById('merge').onclick = () => {
   // pull in whole groups that the selection touches
   const gs = new Set(ks.map((k) => S.cells[k].g).filter((x) => x != null));
   for (const v of Object.values(S.cells)) if (gs.has(v.g)) v.g = g;
-  for (const k of ks) S.cells[k].g = g;
+  for (const k of ks) { S.cells[k].g = g; S.cells[k].sp = null; }
   // contiguity hint
   const set = new Set(ks), seen = new Set([ks[0]]), st = [ks[0]];
   while (st.length) { const [r, c] = st.pop().split(',').map(Number); for (const [p, q] of nbrs(r, c)) { const kk = p + ',' + q; if (set.has(kk) && !seen.has(kk)) { seen.add(kk); st.push(kk); } } }
@@ -1693,6 +1833,17 @@ document.getElementById('split').onclick = () => {
   const before = snap(), gs = new Set([...sel].map((k) => S.cells[k]?.g).filter((x) => x != null));
   for (const v of Object.values(S.cells)) if (gs.has(v.g)) v.g = null;
   sel.clear(); commit(before);
+};
+// dividers: each press gives the selected cells the next shape (from the first selected cell).
+// A cell with dividers leaves its merged group.
+const DIV_CYCLE = [null, 'h1', 'h0', 'h2', 'y0', 'y1'];
+document.getElementById('divide').onclick = () => {
+  const ks = [...sel].filter((k) => S.cells[k]?.on);
+  if (!ks.length) return;
+  const before = snap(), first = S.cells[ks[0]];
+  const next = DIV_CYCLE[(DIV_CYCLE.indexOf(first.g == null ? first.sp ?? null : null) + 1) % DIV_CYCLE.length];
+  for (const k of ks) { const x = S.cells[k]; x.sp = next; if (next) x.g = null; }
+  normalize(); commit(before);
 };
 document.getElementById('clear').onclick = () => { sel.clear(); draw2d(); sync_buttons(); };
 const do_undo = () => { if (!undo.length) return; redo.push(snap()); S = JSON.parse(undo.pop()); sel.clear(); update(); };
@@ -1705,6 +1856,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { sel.clear(); draw2d(); sync_buttons(); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); toggle_cells(); }
   else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) document.getElementById('merge').click();
+  else if (e.key.toLowerCase() === 'd' && !e.ctrlKey && !e.metaKey) document.getElementById('divide').click();
 });
 for (const b of document.querySelectorAll('#units button')) b.onclick = () => { ui.unit = b.dataset.u; apply_toggles(); update(); };
 document.getElementById('lang').onchange = (e) => { ui.lang = e.target.value; apply_lang(); update(); };
@@ -1883,7 +2035,7 @@ function unpack_state(o) {
   const s = { ...defaults(), ...o, cells: {} };
   delete s.v;
   for (let r = 0; r < s.rows; r++) for (let c = 0; c < s.cols; c++) s.cells[r + ',' + c] = { on: true, g: null };
-  for (const [k, x] of Object.entries(o.cells)) if (/^\d+,\d+$/.test(k) && x && typeof x === 'object') s.cells[k] = { on: x.on !== false, g: Number.isFinite(x.g) ? x.g : null };
+  for (const [k, x] of Object.entries(o.cells)) if (/^\d+,\d+$/.test(k) && x && typeof x === 'object') s.cells[k] = { on: x.on !== false, g: Number.isFinite(x.g) ? x.g : null, sp: SPLITS.includes(x.sp) ? x.sp : null };
   return s;
 }
 async function make_link() {
