@@ -75,19 +75,24 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    it, so the neck is (neck/2)(1 + 1/sin(a/2)): 1.08 neck at 120°, more when stretched. The same
    factor (at least 1) is the solid a sharp convex fillet corner keeps.
 10. **Tapered walls** (`make_taper`, `build_loop_taper`). The top layer = base layer scaled by
-   (sx, sy) and moved by c (each side of the bounding box moves by dz·tan(angle)). It is built as its
-   own stretched grid (kx·sx, ky·sy), so slit width and neck stay true at the top. Both loops have the
-   same points in the same order (shared fillet radii = min of both, shared arc segment counts);
-   the mesh joins point i of the base with point i of the top. The floor stays vertical.
-   Mesh: a wall quad between non-parallel base and top edges is twisted (d = change of the edge
+   (sx, sy) and moved by c (each side of the bounding box moves by dz·tan(angle)). Each of N + 1
+   layers (`opts.taper_layers`, default 6) is built as its own stretched grid (kx·(1 + (sx − 1)f), …)
+   and moved by c·f, so slit width and neck stay true at every layer. A linear blend of base and top
+   alone is not enough: with fillets the arc tangent points slide along the lanes at different
+   rates, the blended lanes are not parallel and a slit can close at mid height.
+   All layers have the same points in the same order (shared fillet radii = min of all layers,
+   shared arc segment counts); `res.rings` = [{f, poly}], the mesh joins point i of each layer
+   with point i of the next. The floor stays vertical.
+   Mesh: a wall quad between non-parallel edges of two layers is twisted (d = change of the edge
    vector across the edge). A slicer cuts its two triangles, which leave the ideal wall by up to
    d/4 at mid band; the two lanes of a slit run in opposite directions, so a slit (0.127 mm) can
    close (real print: Orca seams and holes at mid band). So the mesh (1) splits tapered edges to
-   ≤ 1 mm, (2) takes the diagonal that moves the cut into the solid (slits widen), (3) adds rings
-   until d/4 < 2 µm. The stress test cuts the mesh itself and checks that no slit closes.
-   The UI runs the slicer simulation on 8 layers between base and top.
+   ≤ 1 mm (same fractions in all layers), (2) takes the diagonal that moves the cut into the solid
+   (slits widen), (3) adds rings until d/4 < 2 µm. The stress test cuts the mesh itself and checks
+   that no slit closes. The UI runs the slicer simulation on every layer and the middle between two.
+   If a layer or a middle would cross itself (large arcs at sharp corners), the arcs are halved.
    UI: error if top < 50 % of base, if the max wall slope > 25°, or if the slicer simulation splits
-   the middle or top layer; warning above 15°. Corners slope more than the sides.
+   a layer; warning above 15°. Corners slope more than the sides.
 
 ## Checks before a commit
 
