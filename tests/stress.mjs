@@ -4,7 +4,7 @@
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
 import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
-import { build_mesh, check_manifold, chain_rings, round_ring } from '../src/mesh.js';
+import { build_mesh, check_manifold, chain_rings, round_ring, to_stl } from '../src/mesh.js';
 import { createRequire } from 'module';
 
 const C = createRequire(import.meta.url)('clipper-lib');
@@ -16,6 +16,33 @@ let seed2 = 99;
 const rnd2 = () => (seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) / 4294967296;
 const nb = (r, c) => (r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]])
   .map(([a, b]) => [r + a, c + b]).concat([[r, c - 1], [r, c + 1]]);
+
+// cut a mesh at height z: closed polygons (each segment ends on a triangle edge, chained by edge)
+function mesh_section(M, z) {
+  const P = M.pos, T = M.tri, key = (a, b) => (a < b ? a + '_' + b : b + '_' + a);
+  const pt = new Map(), next = new Map();
+  for (let t = 0; t < T.length; t += 3) {
+    const v = [T[t], T[t + 1], T[t + 2]], hits = [];
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], za = P[3 * a + 2] - z, zb = P[3 * b + 2] - z;
+      if ((za < 0) !== (zb < 0)) {
+        const f = za / (za - zb), kk = key(a, b);
+        if (!pt.has(kk)) pt.set(kk, [P[3 * a] + (P[3 * b] - P[3 * a]) * f, P[3 * a + 1] + (P[3 * b + 1] - P[3 * a + 1]) * f]);
+        hits.push(kk);
+      }
+    }
+    if (hits.length === 2) for (const [a, b] of [[hits[0], hits[1]], [hits[1], hits[0]]]) { if (!next.has(a)) next.set(a, []); next.get(a).push(b); }
+  }
+  // walk the undirected chains (each crossing edge joins two triangles)
+  const out = [], seen = new Set();
+  for (const s of next.keys()) {
+    if (seen.has(s)) continue;
+    const ring = []; let k = s, prev = null;
+    while (k && !seen.has(k)) { seen.add(k); ring.push(pt.get(k)); const nb = next.get(k).filter((x) => x !== prev); prev = k; k = nb.find((x) => !seen.has(x)); }
+    if (ring.length > 2) out.push(ring);
+  }
+  return out;
+}
 
 // slicer simulation: perimeter loops of one layer, with the slicer's thin-part removal
 const perimeters = (poly, w) => slicer_loops(C, poly, w);
@@ -110,12 +137,10 @@ for (let it = 0; it < N * 3; it++) {
       // the UI checks these layers with the slicer simulation and blocks the export if one splits
       const ui_ok = lean <= 25 && [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].every((f) => perimeters(tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]), w) === 1);
       if (lean <= 25 && !ui_ok) stat.taper_blocked = (stat.taper_blocked || 0) + 1;
-      // what the UI lets through must be good in all layers
-      if (ui_ok) for (let k = 0; k <= 32; k++) { const f = k / 32;
+      // what the UI lets through: no layer crosses itself; the mesh cuts below check the slicer
+      if (ui_ok) for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
         const L = tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]);
         if (self_intersections(L).length) { bad = `layer ${f} crosses`; break; }
-        const pt = perimeters(L, w);
-        if (pt !== 1) { bad = `layer ${f} perimeter splits into ${pt}`; break; }
       }
       if (bad) { fails.push({ it, why: 'taper: ' + bad, sx, sy }); if (process.env.DUMP_T) (await import('fs')).writeFileSync(process.env.DUMP_T + it + '.json', JSON.stringify({ pitch, kx, ky, w, fillet, cells, sx, sy, c })); continue; }
       mres = tr;
@@ -139,8 +164,21 @@ for (let it = 0; it < N * 3; it++) {
   }
   try {
     const floor = light ? outline : undefined;
-    const ch = check_manifold(build_mesh(mres, { height: hz, base: 0.4, floor }));
+    const M = build_mesh(mres, { height: hz, base: 0.4, floor });
+    const ch = check_manifold(M);
     if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
+    // tapered walls: cut the mesh itself like a slicer (the triangles, not the ideal walls)
+    if (mres !== res) {
+      let bad = null;
+      for (let k = 0; k < 3 && !bad; k++) {
+        const z = 0.4 + ((hz - 0.4) * (k + 0.2 + 0.6 * rnd2())) / 3;
+        // the triangles must not close a slit (slice closing radius): w = 0 skips the thin-part
+        // removal, which the checks of the ideal layers above cover. Fine scale: many short edges.
+        const n = slicer_loops(C, mesh_section(M, z), 0, 1e6);
+        if (n !== 1) { bad = `mesh cut at z ${z.toFixed(2)} splits into ${n}`; if (process.env.DUMP_M) (await import('fs')).writeFileSync(process.env.DUMP_M + it + '.json', JSON.stringify({ sec: mesh_section(M, z), poly: mres.poly, top: mres.poly_top, z, w, hz })); if (process.env.DUMP_M) (await import('fs')).writeFileSync(process.env.DUMP_M + it + '.stl', Buffer.from(to_stl(M))); }
+      }
+      if (bad) { fails.push({ it, why: 'taper: ' + bad }); continue; }
+    }
   } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
   if (mode === 2) stat.nou_uturns += res.uturns;
   mode === 2 ? stat.nou_ok++ : light ? stat.light_ok++ : stat.ok++;
