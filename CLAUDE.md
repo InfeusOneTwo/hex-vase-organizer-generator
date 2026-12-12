@@ -43,7 +43,9 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    vase mode cannot spiral, the print gets holes and seams. So `neck_min(w) = 1.6 w` (error below) and
    `neck_auto(w) = 1.6 w + 0.15` (UI default). Tested with PrusaSlicer 2.7 CLI for w = 0.45–1.0 mm.
    The old rule (w + 0.25) worked only near w = 0.45 and failed in a real print with w = 0.6.
-   `slicer_loops` simulates this (UI and stress test): it must give exactly 1 loop.
+   `slicer_loops` simulates the slicer (UI and stress test): slice closing radius 0.049 mm (gaps
+   below 0.098 mm close), then the thin-part removal; it must give exactly 1 loop. On mesh cuts
+   (many short edges) use scale K = 1e6: at 1e4 Clipper's miter offset gives false splits.
 3. **Round slit ends.** Slicers offset with miter joins. A square slit end grows diagonally
    (w/2·√2) and can close the neck. Keep the semicircle at each U-turn.
 4. **Check the neck against all walls at a vertex**, also at degree-2 vertices where both walls end.
@@ -68,18 +70,22 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    (valley). `corner_r` lists the outline corners: `round_ring` rounds the floor rings (outer ring
    and holes) the same way (convex: same radius, reflex: radius − gap/2, concentric), so the wall
    always stands on the floor (stress test checks it). Stress-tested for radii 1–5 mm.
-9. **Narrow notches.** A slit that ends in front of two single walls (outside or hollow cell beyond)
-   gets the same factor on its neck: the slicer offset pushes a notch of angle a in by (w/2)/sin(a/2).
-   At 120° (regular cells) nothing changes; stretched cells need it.
+9. **Notches.** The two walls next to a slit end's back direction (single walls or slits) make a
+   notch of angle a. The slicer's thin-part removal (radius r = neck/2) reaches r/sin(a/2) into
+   it, so the neck is (neck/2)(1 + 1/sin(a/2)): 1.08 neck at 120°, more when stretched. The same
+   factor (at least 1) is the solid a sharp convex fillet corner keeps.
 10. **Tapered walls** (`make_taper`, `build_loop_taper`). The top layer = base layer scaled by
    (sx, sy) and moved by c (each side of the bounding box moves by dz·tan(angle)). It is built as its
    own stretched grid (kx·sx, ky·sy), so slit width and neck stay true at the top. Both loops have the
    same points in the same order (shared fillet radii = min of both, shared arc segment counts);
    the mesh joins point i of the base with point i of the top. The floor stays vertical.
-   The mesh adds rings between base and top: a quad between non-parallel base and top edges is
-   twisted, and its two triangles leave the straight line by up to |twist|/4 at mid height. A slicer
-   cuts the triangles, so a slit can close. Bands keep that error below 2 µm. The UI runs the slicer
-   simulation on 8 layers between base and top.
+   Mesh: a wall quad between non-parallel base and top edges is twisted (d = change of the edge
+   vector across the edge). A slicer cuts its two triangles, which leave the ideal wall by up to
+   d/4 at mid band; the two lanes of a slit run in opposite directions, so a slit (0.127 mm) can
+   close (real print: Orca seams and holes at mid band). So the mesh (1) splits tapered edges to
+   ≤ 1 mm, (2) takes the diagonal that moves the cut into the solid (slits widen), (3) adds rings
+   until d/4 < 2 µm. The stress test cuts the mesh itself and checks that no slit closes.
+   The UI runs the slicer simulation on 8 layers between base and top.
    UI: error if top < 50 % of base, if the max wall slope > 25°, or if the slicer simulation splits
    the middle or top layer; warning above 15°. Corners slope more than the sides.
 
