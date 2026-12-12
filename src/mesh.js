@@ -70,8 +70,23 @@ export function build_mesh(res, opts) {
   const outer = rings.filter((r) => signed_area(r) > 0).map((r) => round_ring(r, res.corner_r));
   const holes = rings.filter((r) => signed_area(r) < 0).map((r) => round_ring(r, res.corner_r));
   if (outer.length !== 1) throw new Error('Outline must be one piece');
-  const loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
+  let loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
   if (signed_area(loop) < 0) { loop.reverse(); loop_top.reverse(); }
+  if (res.poly_top) {
+    // tapered walls: split long edges (same fractions at base and top). The twist of a wall
+    // quad grows with the edge length; short edges keep the triangles close to the ideal wall.
+    const a = [], b = [];
+    for (let i = 0, n = loop.length; i < n; i++) {
+      const j = (i + 1) % n, p = loop[i], q = loop[j], P = loop_top[i], Q = loop_top[j];
+      const m = Math.max(1, Math.ceil(Math.max(Math.hypot(q[0] - p[0], q[1] - p[1]), Math.hypot(Q[0] - P[0], Q[1] - P[1])) / 1.0));
+      for (let k = 0; k < m; k++) {
+        const f = k / m;
+        a.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+        b.push([P[0] + (Q[0] - P[0]) * f, P[1] + (Q[1] - P[1]) * f]);
+      }
+    }
+    loop = a; loop_top = b;
+  }
 
   // vertex rings (tapered walls: the loop at the top differs from the loop at the base)
   const o0 = add_ring(outer[0], 0), o1 = add_ring(outer[0], base);
@@ -88,7 +103,44 @@ export function build_mesh(res, opts) {
   wall(o0, o1, outer[0].length);
   // hole rings are CW, so the same rule points the normals into the hole (outward from solid)
   holes.forEach((h, k) => wall(h0[k], h1[k], h.length));
-  wall(l0, l1, loop.length);
+  // Tapered walls: a quad between a base edge and a top edge that are not parallel is twisted.
+  // A slicer cuts its two triangles, not the straight lines between base and top: in a band of
+  // twist d (change of the edge vector across the edge) the cut leaves the straight line by up
+  // to d/4, to one side or the other, set by the diagonal. A slit has its two lanes in opposite
+  // directions, so with the same rule for both its width changes by d/2 (a real print: 0.127 mm
+  // slit closed at mid band). So: (1) split long edges (above), (2) take the diagonal that moves
+  // the cut into the solid (slits get wider, not narrower), (3) add rings until d/4 < 0.002 mm.
+  let bands = 1;
+  if (res.poly_top) {
+    let tw = 0;
+    for (let i = 0, n = loop.length; i < n; i++) {
+      const j = (i + 1) % n, ex = loop[j][0] - loop[i][0], ey = loop[j][1] - loop[i][1], el = Math.hypot(ex, ey);
+      if (el < 1e-9) continue;
+      const dx = loop_top[j][0] - loop_top[i][0] - ex, dy = loop_top[j][1] - loop_top[i][1] - ey;
+      tw = Math.max(tw, Math.abs(dx * ey - dy * ex) / el);
+    }
+    bands = Math.min(100, Math.max(1, Math.ceil(tw / 4 / 0.002)));
+  }
+  // wall band between two rings: diagonal into the solid (solid is left of i -> j on a CCW loop)
+  const band = (lo, hi, plo, phi) => {
+    const n = plo.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const ex = plo[j][0] - plo[i][0], ey = plo[j][1] - plo[i][1];
+      const dx = phi[j][0] - phi[i][0] - ex, dy = phi[j][1] - phi[i][1] - ey;
+      // diagonal lo_i - hi_j moves the mid cut by (dx, dy) / 4; the left normal is (-ey, ex)
+      if (-ey * dx + ex * dy >= 0) tri.push(lo + i, lo + j, hi + j, lo + i, hi + j, hi + i);
+      else tri.push(lo + i, lo + j, hi + i, lo + j, hi + j, hi + i);
+    }
+  };
+  const ring_at = (f) => loop.map((p, i) => [p[0] + (loop_top[i][0] - p[0]) * f, p[1] + (loop_top[i][1] - p[1]) * f]);
+  let lo_ring = l0, lo_pts = loop;
+  for (let k = 1; k <= bands; k++) {
+    const f = k / bands, pts = k === bands ? loop_top : ring_at(f);
+    const hi_ring = k === bands ? l1 : add_ring(pts, base + (height - base) * f);
+    band(lo_ring, hi_ring, lo_pts, pts);
+    lo_ring = hi_ring; lo_pts = pts;
+  }
 
   // cap: polygon with holes; ring_ids = list of [start index, count, pts]
   const cap = (rings_in, up) => {

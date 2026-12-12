@@ -32,6 +32,33 @@ export function cell_corners(r, c, pitch) {
   return pts;
 }
 
+// ---------- slicer limits ----------
+// PrusaSlicer and OrcaSlicer (classic and Arachne) drop solid parts from the perimeter that are
+// thinner than about w + 0.6 (w - 0.21 h) (line width w, layer height h): an offset2 with
+// INSET_OVERLAP_TOLERANCE 0.4. Then the loop breaks, and vase mode cannot spiral. With h -> 0
+// that is 1.6 w. Necks and ribs must be wider. Tested with PrusaSlicer 2.7 (w 0.45 to 1.0).
+export function neck_min(w) { return 1.6 * w; }
+export function neck_auto(w) { return 1.6 * w + 0.15; }
+// slicer simulation: count the perimeter loops of one layer (must be 1 for vase mode).
+// polys: one polygon, or a list of polygons (a mesh section).
+// Step 1: slice closing radius 0.049 mm (closes gaps below 0.098 mm, e.g. a slit that got too narrow).
+// Step 2: the thin-part removal above.
+// K: coordinate scale. Coarse scales (1e4) give false splits on meshes with many short edges
+// (round-off spikes in the miter offset): use 1e6 there (like slicers: nanometres; slower).
+export function slicer_loops(C, polys, w, K = 1e4, h = 0) {
+  if (typeof polys[0][0] === 'number') polys = [polys];
+  const off = (paths, d) => { const o = new C.ClipperOffset(2, 0.25 * K), out = new C.Paths(); o.AddPaths(paths, C.JoinType.jtMiter, C.EndType.etClosedPolygon); o.Execute(out, d * K); return out; };
+  // like the slicer's resolution (~0.012 mm): drop near-collinear points first
+  // (Clipper's miter offset can spike at them and cut a strip that is wide enough)
+  const paths = polys.map((poly) => poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) })));
+  // union first (orientation free), then closing
+  const cl = new C.Clipper(), u = new C.Paths();
+  cl.AddPaths(paths, C.PolyType.ptSubject, true); cl.Execute(C.ClipType.ctUnion, u, C.PolyFillType.pftNonZero, C.PolyFillType.pftNonZero);
+  const closed = off(off(u, 0.049), -0.049);
+  const ems = 0.6 * (w - 0.2146 * h); // the slicer's minimum spacing (h: layer height; 0 = worst case)
+  return off(off(closed, -(w / 2 + ems / 2)), ems / 2).length;
+}
+
 // ---------- graph ----------
 function build_graph(params) {
   const { pitch, cells } = params;
@@ -161,7 +188,7 @@ function fillet_radii(poly, r, allow = () => true, min_solid = 0, min_void = 0) 
     let rr = t / Math.tan(turn / 2);
     // thin material: limit the depth of the arc. A thin strip that bends by a sharp angle
     // needs more: the slicer offset pushes its inner corner in by (w/2)/sin(ang/2).
-    const keep = convex ? min_solid * Math.max(1, (1 + 1 / Math.max(0.2, Math.sin(ang / 2))) / (1 + 2 / Math.sqrt(3))) : min_void;
+    const keep = convex ? min_solid * Math.max(1, (1 + 1 / Math.max(0.2, Math.sin(ang / 2))) / 2) : min_void;
     const room = ray(P, bx2, by2, rr * k_depth + keep + 1, i) - keep;
     if (convex && hit.v >= 0) { pair[i] = hit.v; full[i] = rr; }
     if (rr * k_depth > room) { rr = Math.max(0, room) / k_depth; t = rr * Math.tan(turn / 2); }
@@ -466,18 +493,22 @@ export function build_loop(params, opts = {}) {
           t = Math.max(t, (neck + gap) / s);
         }
       }
-      // Two single walls beyond the slit end make a void notch (outside or hollow cell).
-      // The slicer offset pushes a notch of angle a in by (w/2)/sin(a/2): a narrow notch
-      // (stretched cells) needs a longer neck. Scale it so that a = 120 deg keeps the old value.
-      const oth = inc[v].filter((it) => it.ei !== ei);
-      if (oth.length === 2 && oth.every((it) => edges[it.ei].kind === 'single')) {
-        const d = oth.map((it) => { const ex = verts[it.w][0] - verts[v][0], ey = verts[it.w][1] - verts[v][1], el = Math.hypot(ex, ey); return [ex / el, ey / el]; });
-        const bis = [d[0][0] + d[1][0], d[0][1] + d[1][1]];
-        if (bis[0] * ux + bis[1] * uy < 0) {
-          const a = Math.acos(Math.max(-1, Math.min(1, d[0][0] * d[1][0] + d[0][1] * d[1][1])));
-          const f = (1 + 1 / Math.max(0.2, Math.sin(a / 2))) / (1 + 2 / Math.sqrt(3));
-          t = Math.max(t, gap + neck * f);
-        }
+      // The two walls next to the slit's back direction (-u) make a notch in front of the neck
+      // (single walls: outside or hollow cell; slits: their near lanes). The slicer removes parts
+      // thinner than 2 r (r = neck / 2, see neck_min); at a notch of angle a its offset reaches
+      // r / sin(a / 2) into the solid. So the neck needs (neck / 2) (1 + 1 / sin(a / 2)):
+      // 1.08 neck at 120 deg (regular cells), more for narrow notches (stretched cells).
+      const back = Math.atan2(-uy, -ux);
+      let cw = null, ccw = null;
+      for (const it of inc[v]) {
+        if (it.ei === ei || edges[it.ei].kind === 'rib') continue;
+        let da = it.ang - back; while (da <= -Math.PI) da += 2 * Math.PI; while (da > Math.PI) da -= 2 * Math.PI;
+        if (da > 0 && (ccw === null || da < ccw)) ccw = da;
+        if (da < 0 && (cw === null || da > cw)) cw = da;
+      }
+      if (ccw !== null && cw !== null && ccw - cw < Math.PI) {
+        const f = (1 + 1 / Math.max(0.2, Math.sin((ccw - cw) / 2))) / 2;
+        t = Math.max(t, gap + neck * f);
       }
     }
     if (t > L / 2 - gap) errors.push('too_small');

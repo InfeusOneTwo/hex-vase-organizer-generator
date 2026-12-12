@@ -3,8 +3,8 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
-import { build_mesh, check_manifold, chain_rings, round_ring } from '../src/mesh.js';
+import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
+import { build_mesh, check_manifold, chain_rings, round_ring, to_stl } from '../src/mesh.js';
 import { createRequire } from 'module';
 
 const C = createRequire(import.meta.url)('clipper-lib');
@@ -17,13 +17,35 @@ const rnd2 = () => (seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) / 42
 const nb = (r, c) => (r & 1 ? [[-1, 0], [-1, 1], [1, 0], [1, 1]] : [[-1, -1], [-1, 0], [1, -1], [1, 0]])
   .map(([a, b]) => [r + a, c + b]).concat([[r, c - 1], [r, c + 1]]);
 
-// slicer simulation: offset by -w/2, count outer perimeters
-function perimeters(poly, w) {
-  const K = 1e4, co = new C.ClipperOffset(2, 0.25 * K);
-  co.AddPath(poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) })), C.JoinType.jtMiter, C.EndType.etClosedPolygon);
-  const out = new C.Paths(); co.Execute(out, (-w / 2) * K);
-  return out.filter((p) => C.Clipper.Orientation(p)).length;
+// cut a mesh at height z: closed polygons (each segment ends on a triangle edge, chained by edge)
+function mesh_section(M, z) {
+  const P = M.pos, T = M.tri, key = (a, b) => (a < b ? a + '_' + b : b + '_' + a);
+  const pt = new Map(), next = new Map();
+  for (let t = 0; t < T.length; t += 3) {
+    const v = [T[t], T[t + 1], T[t + 2]], hits = [];
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], za = P[3 * a + 2] - z, zb = P[3 * b + 2] - z;
+      if ((za < 0) !== (zb < 0)) {
+        const f = za / (za - zb), kk = key(a, b);
+        if (!pt.has(kk)) pt.set(kk, [P[3 * a] + (P[3 * b] - P[3 * a]) * f, P[3 * a + 1] + (P[3 * b + 1] - P[3 * a + 1]) * f]);
+        hits.push(kk);
+      }
+    }
+    if (hits.length === 2) for (const [a, b] of [[hits[0], hits[1]], [hits[1], hits[0]]]) { if (!next.has(a)) next.set(a, []); next.get(a).push(b); }
+  }
+  // walk the undirected chains (each crossing edge joins two triangles)
+  const out = [], seen = new Set();
+  for (const s of next.keys()) {
+    if (seen.has(s)) continue;
+    const ring = []; let k = s, prev = null;
+    while (k && !seen.has(k)) { seen.add(k); ring.push(pt.get(k)); const nb = next.get(k).filter((x) => x !== prev); prev = k; k = nb.find((x) => !seen.has(x)); }
+    if (ring.length > 2) out.push(ring);
+  }
+  return out;
 }
+
+// slicer simulation: perimeter loops of one layer, with the slicer's thin-part removal
+const perimeters = (poly, w) => slicer_loops(C, poly, w);
 
 function make_case() {
   const rows = 1 + Math.floor(rnd() * 7), cols = 1 + Math.floor(rnd() * 7);
@@ -75,7 +97,7 @@ for (let it = 0; it < N * 3; it++) {
   }
   // every second case with 1 mm corner fillets (the UI default)
   const fillet = Math.floor(it / 3) % 2 ? 1.0 : 0;
-  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet });
+  const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: neck_auto(w), rib: neck_auto(w), fillet });
   if (res.errors.length) {
     stat.rejected++;
     if (connected(all, byk)) fails.push({ it, light, why: 'rejected but cells connect: ' + res.errors.join(',') });
@@ -95,19 +117,30 @@ for (let it = 0; it < N * 3; it++) {
     hz = 20 + rnd2() * 130;
     const dz = hz - 0.4, [sx, sy] = tp.scale_at(dz), c = tp.xf([0, 0], dz);
     // the UI blocks tops smaller than half the base
-    const tr = Math.min(sx, sy) < 0.5 ? { errors: ['shrink'] } : build_loop_taper({ pitch, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet }, { sx, sy, c });
+    const tr = Math.min(sx, sy) < 0.5 ? { errors: ['shrink'] } : build_loop_taper({ pitch, cells, kx, ky }, { gap: 0.127, neck: neck_auto(w), rib: neck_auto(w), fillet }, { sx, sy, c });
     if (tr.errors.length) {
       // the top cells can be too small for the neck (strong inward taper): the UI shows this error
       if (!tr.errors.every((e) => e === 'too_small' || e === 'shrink')) fails.push({ it, why: 'taper: ' + tr.errors.join(',') });
       stat.taper_small = (stat.taper_small || 0) + 1;
     } else {
+      // the UI blocks a wall slope over 25 degrees: skip those
+      let lean = 0;
+      for (let i = 0, n = tr.poly.length; i < n; i++) {
+        const j = (i + 1) % n, A = tr.poly[i], B = tr.poly[j], ex = B[0] - A[0], ey = B[1] - A[1], el = Math.hypot(ex, ey);
+        if (el < 0.01) continue;
+        const dx = (tr.poly_top[i][0] + tr.poly_top[j][0] - A[0] - B[0]) / 2, dy = (tr.poly_top[i][1] + tr.poly_top[j][1] - A[1] - B[1]) / 2;
+        lean = Math.max(lean, (Math.atan(Math.abs(dx * ey - dy * ex) / el / dz) * 180) / Math.PI);
+      }
+      if (lean > 25) stat.taper_steep = (stat.taper_steep || 0) + 1;
       // layers between base and top: straight lines from point i at the base to point i at the top
       let bad = null;
-      for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+      // the UI checks these layers with the slicer simulation and blocks the export if one splits
+      const ui_ok = lean <= 25 && [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].every((f) => perimeters(tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]), w) === 1);
+      if (lean <= 25 && !ui_ok) stat.taper_blocked = (stat.taper_blocked || 0) + 1;
+      // what the UI lets through: no layer crosses itself; the mesh cuts below check the slicer
+      if (ui_ok) for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
         const L = tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]);
         if (self_intersections(L).length) { bad = `layer ${f} crosses`; break; }
-        const pt = perimeters(L, w);
-        if (pt !== 1) { bad = `layer ${f} perimeter splits into ${pt}`; break; }
       }
       if (bad) { fails.push({ it, why: 'taper: ' + bad, sx, sy }); if (process.env.DUMP_T) (await import('fs')).writeFileSync(process.env.DUMP_T + it + '.json', JSON.stringify({ pitch, kx, ky, w, fillet, cells, sx, sy, c })); continue; }
       mres = tr;
@@ -131,8 +164,21 @@ for (let it = 0; it < N * 3; it++) {
   }
   try {
     const floor = light ? outline : undefined;
-    const ch = check_manifold(build_mesh(mres, { height: hz, base: 0.4, floor }));
+    const M = build_mesh(mres, { height: hz, base: 0.4, floor });
+    const ch = check_manifold(M);
     if (ch.bad_edges || ch.volume <= 0) { fails.push({ it, why: 'mesh not manifold', ...ch }); continue; }
+    // tapered walls: cut the mesh itself like a slicer (the triangles, not the ideal walls)
+    if (mres !== res) {
+      let bad = null;
+      for (let k = 0; k < 3 && !bad; k++) {
+        const z = 0.4 + ((hz - 0.4) * (k + 0.2 + 0.6 * rnd2())) / 3;
+        // the triangles must not close a slit (slice closing radius): w = 0 skips the thin-part
+        // removal, which the checks of the ideal layers above cover. Fine scale: many short edges.
+        const n = slicer_loops(C, mesh_section(M, z), 0, 1e6);
+        if (n !== 1) { bad = `mesh cut at z ${z.toFixed(2)} splits into ${n}`; if (process.env.DUMP_M) (await import('fs')).writeFileSync(process.env.DUMP_M + it + '.json', JSON.stringify({ sec: mesh_section(M, z), poly: mres.poly, top: mres.poly_top, z, w, hz })); if (process.env.DUMP_M) (await import('fs')).writeFileSync(process.env.DUMP_M + it + '.stl', Buffer.from(to_stl(M))); }
+      }
+      if (bad) { fails.push({ it, why: 'taper: ' + bad }); continue; }
+    }
   } catch (e) { fails.push({ it, why: 'mesh error: ' + e.message }); continue; }
   if (mode === 2) stat.nou_uturns += res.uturns;
   mode === 2 ? stat.nou_ok++ : light ? stat.light_ok++ : stat.ok++;
@@ -142,7 +188,7 @@ for (let it = 0; it < N * 3; it++) {
 {
   const cells = [];
   for (let r = 0; r < 4; r++) for (let c = 0; c < 5; c++) if (!(r % 2 && c === 4)) cells.push({ r, c, group: ['0,0', '0,1', '1,0'].includes(r + ',' + c) ? 1 : null });
-  const res = build_loop({ pitch: 31.75, cells }, { gap: 0.127, neck: 0.7 });
+  const res = build_loop({ pitch: 31.75, cells }, { gap: 0.127, neck: neck_auto(0.45), rib: neck_auto(0.45) });
   if (res.errors.length || perimeters(res.poly, 0.45) !== 1) fails.push({ it: 'regression degree-2', why: 'failed' });
 }
 
@@ -153,7 +199,7 @@ for (const [rows, cols, w, kx, ky] of [[1, 3, 0.45, 1, 1], [2, 4, 0.45, 1, 1], [
   for (const mode of ['light', 'no-uturn']) {
   const hollow = mode === 'light' ? pick_hollow(all) : pick_no_uturns({ pitch: 30, cells: all, kx, ky });
   const cells = all.map((x) => ({ ...x, hollow: hollow.has(x.r + ',' + x.c) }));
-  const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: w + 0.25, rib: w + 0.25, fillet: 1.0 });
+  const res = build_loop({ pitch: 30, cells, kx, ky }, { gap: 0.127, neck: neck_auto(w), rib: neck_auto(w), fillet: 1.0 });
   const tag = `${mode} ${rows}x${cols} w=${w}`;
   if (res.errors.length) { fails.push({ it: tag, why: res.errors.join(',') }); continue; }
   if (perimeters(res.poly, w) !== 1) fails.push({ it: tag, why: 'perimeter splits' });
