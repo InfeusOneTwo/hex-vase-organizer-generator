@@ -37,9 +37,13 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
 ## Rules that must stay true
 
 1. **One loop.** `build_loop` must return `loops === 1` for every valid input.
-2. **Neck wider than line width.** The slit ends `neck` before the junction. The UI uses
-   `neck = line width + 0.25 mm`. If the neck is too narrow, the slicer offset splits the
-   perimeter, and vase mode prints only one cell. This happened in a real print test.
+2. **Neck and rib wider than the slicer limit.** The slit ends `neck` before the junction; ribs are
+   `neck` wide. PrusaSlicer and OrcaSlicer (classic and Arachne) remove solid parts thinner than about
+   w + 0.6 (w − 0.21 h) from the perimeter (offset2 with INSET_OVERLAP_TOLERANCE 0.4): the loop breaks,
+   vase mode cannot spiral, the print gets holes and seams. So `neck_min(w) = 1.6 w` (error below) and
+   `neck_auto(w) = 1.6 w + 0.15` (UI default). Tested with PrusaSlicer 2.7 CLI for w = 0.45–1.0 mm.
+   The old rule (w + 0.25) worked only near w = 0.45 and failed in a real print with w = 0.6.
+   `slicer_loops` simulates this (UI and stress test): it must give exactly 1 loop.
 3. **Round slit ends.** Slicers offset with miter joins. A square slit end grows diagonally
    (w/2·√2) and can close the neck. Keep the semicircle at each U-turn.
 4. **Check the neck against all walls at a vertex**, also at degree-2 vertices where both walls end.
@@ -72,6 +76,10 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    own stretched grid (kx·sx, ky·sy), so slit width and neck stay true at the top. Both loops have the
    same points in the same order (shared fillet radii = min of both, shared arc segment counts);
    the mesh joins point i of the base with point i of the top. The floor stays vertical.
+   The mesh adds rings between base and top: a quad between non-parallel base and top edges is
+   twisted, and its two triangles leave the straight line by up to |twist|/4 at mid height. A slicer
+   cuts the triangles, so a slit can close. Bands keep that error below 2 µm. The UI runs the slicer
+   simulation on 8 layers between base and top.
    UI: error if top < 50 % of base, if the max wall slope > 25°, or if the slicer simulation splits
    the middle or top layer; warning above 15°. Corners slope more than the sides.
 

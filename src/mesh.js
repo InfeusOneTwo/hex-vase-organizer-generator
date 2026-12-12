@@ -88,7 +88,30 @@ export function build_mesh(res, opts) {
   wall(o0, o1, outer[0].length);
   // hole rings are CW, so the same rule points the normals into the hole (outward from solid)
   holes.forEach((h, k) => wall(h0[k], h1[k], h.length));
-  wall(l0, l1, loop.length);
+  // tapered walls: a quad between a base edge and a top edge that are not parallel is twisted.
+  // Its two triangles leave the straight line between base and top by up to |twist|/4 at
+  // mid height, and a slicer cuts the triangles, not the line: a slit (gap 0.127 mm) can close.
+  // So add rings between base and top until that error is below 2 µm.
+  let bands = 1;
+  if (res.poly_top) {
+    let tw = 0;
+    for (let i = 0, n = loop.length; i < n; i++) {
+      const j = (i + 1) % n, ex = loop[j][0] - loop[i][0], ey = loop[j][1] - loop[i][1], el = Math.hypot(ex, ey);
+      if (el < 1e-9) continue;
+      // twist = change of the edge vector from base to top, across the base edge
+      const dx = loop_top[j][0] - loop_top[i][0] - ex, dy = loop_top[j][1] - loop_top[i][1] - ey;
+      tw = Math.max(tw, Math.abs(dx * ey - dy * ex) / el);
+    }
+    bands = Math.min(64, Math.max(1, Math.ceil(Math.sqrt(tw / 4 / 0.002))));
+  }
+  let lo_ring = l0;
+  for (let k = 1; k < bands; k++) {
+    const f = k / bands;
+    const mid = add_ring(loop.map((p, i) => [p[0] + (loop_top[i][0] - p[0]) * f, p[1] + (loop_top[i][1] - p[1]) * f]), base + (height - base) * f);
+    wall(lo_ring, mid, loop.length);
+    lo_ring = mid;
+  }
+  wall(lo_ring, l1, loop.length);
 
   // cap: polygon with holes; ring_ids = list of [start index, count, pts]
   const cap = (rings_in, up) => {

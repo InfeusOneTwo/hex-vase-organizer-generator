@@ -32,6 +32,24 @@ export function cell_corners(r, c, pitch) {
   return pts;
 }
 
+// ---------- slicer limits ----------
+// PrusaSlicer and OrcaSlicer (classic and Arachne) drop solid parts from the perimeter that are
+// thinner than about w + 0.6 (w - 0.21 h) (line width w, layer height h): an offset2 with
+// INSET_OVERLAP_TOLERANCE 0.4. Then the loop breaks, and vase mode cannot spiral. With h -> 0
+// that is 1.6 w. Necks and ribs must be wider. Tested with PrusaSlicer 2.7 (w 0.45 to 1.0).
+export function neck_min(w) { return 1.6 * w; }
+export function neck_auto(w) { return 1.6 * w + 0.15; }
+// slicer simulation: count the perimeter loops of one layer (must be 1 for vase mode)
+export function slicer_loops(C, poly, w) {
+  const K = 1e4, path = poly.map(([x, y]) => ({ X: Math.round(x * K), Y: Math.round(y * K) }));
+  const ems = 0.6 * w; // the slicer's minimum spacing, for a thin layer
+  const a = new C.ClipperOffset(2, 0.25 * K), p1 = new C.Paths();
+  a.AddPath(path, C.JoinType.jtMiter, C.EndType.etClosedPolygon); a.Execute(p1, -(w / 2 + ems / 2) * K);
+  const b = new C.ClipperOffset(2, 0.25 * K), p2 = new C.Paths();
+  b.AddPaths(p1, C.JoinType.jtMiter, C.EndType.etClosedPolygon); b.Execute(p2, (ems / 2) * K);
+  return p2.length;
+}
+
 // ---------- graph ----------
 function build_graph(params) {
   const { pitch, cells } = params;
