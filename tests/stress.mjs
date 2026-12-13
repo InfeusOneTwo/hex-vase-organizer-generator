@@ -3,7 +3,7 @@
 // For each valid case: one loop, no self-crossing, slicer offset keeps one
 // perimeter (Clipper, miter joins), closed manifold mesh.
 // Each rejected case must have cells that do not connect.
-import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper } from '../src/core.js';
+import { neck_auto, slicer_loops, build_loop, build_loop_taper, self_intersections, pick_hollow, pick_no_uturns, build_outline, make_taper, taper_lean } from '../src/core.js';
 import { build_mesh, check_manifold, chain_rings, round_ring, to_stl } from '../src/mesh.js';
 import { createRequire } from 'module';
 
@@ -100,6 +100,8 @@ for (let it = 0; it < N * 3; it++) {
   const res = build_loop({ pitch, cells, kx, ky }, { gap: 0.127, neck: neck_auto(w), rib: neck_auto(w), fillet });
   if (res.errors.length) {
     stat.rejected++;
+    // too_small is valid: the walls do not fit (small pitch, wide neck, divider notches)
+    if (res.errors.every((e) => e === 'too_small')) { stat.too_small = (stat.too_small || 0) + 1; continue; }
     if (connected(all, byk)) fails.push({ it, light, why: 'rejected but cells connect: ' + res.errors.join(',') });
     continue;
   }
@@ -124,22 +126,18 @@ for (let it = 0; it < N * 3; it++) {
       stat.taper_small = (stat.taper_small || 0) + 1;
     } else {
       // the UI blocks a wall slope over 25 degrees: skip those
-      let lean = 0;
-      for (let i = 0, n = tr.poly.length; i < n; i++) {
-        const j = (i + 1) % n, A = tr.poly[i], B = tr.poly[j], ex = B[0] - A[0], ey = B[1] - A[1], el = Math.hypot(ex, ey);
-        if (el < 0.01) continue;
-        const dx = (tr.poly_top[i][0] + tr.poly_top[j][0] - A[0] - B[0]) / 2, dy = (tr.poly_top[i][1] + tr.poly_top[j][1] - A[1] - B[1]) / 2;
-        lean = Math.max(lean, (Math.atan(Math.abs(dx * ey - dy * ex) / el / dz) * 180) / Math.PI);
-      }
+      const lean = taper_lean(tr, dz);
       if (lean > 25) stat.taper_steep = (stat.taper_steep || 0) + 1;
       // layers between base and top: straight lines from point i at the base to point i at the top
       let bad = null;
       // the UI checks these layers with the slicer simulation and blocks the export if one splits
-      const ui_ok = lean <= 25 && [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].every((f) => perimeters(tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]), w) === 1);
+      // layers as the UI checks them: each ring and the middle between two rings
+      const ui_layers = [tr.rings[0].poly];
+      for (let k = 1; k < tr.rings.length; k++) { const A = tr.rings[k - 1].poly, B = tr.rings[k].poly; ui_layers.push(A.map((q, i) => [(q[0] + B[i][0]) / 2, (q[1] + B[i][1]) / 2]), B); }
+      const ui_ok = lean <= 25 && ui_layers.every((L) => perimeters(L, w) === 1);
       if (lean <= 25 && !ui_ok) stat.taper_blocked = (stat.taper_blocked || 0) + 1;
       // what the UI lets through: no layer crosses itself; the mesh cuts below check the slicer
-      if (ui_ok) for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
-        const L = tr.poly.map((q, i) => [q[0] + (tr.poly_top[i][0] - q[0]) * f, q[1] + (tr.poly_top[i][1] - q[1]) * f]);
+      if (ui_ok) for (const [f, L] of ui_layers.entries()) {
         if (self_intersections(L).length) { bad = `layer ${f} crosses`; break; }
       }
       if (bad) { fails.push({ it, why: 'taper: ' + bad, sx, sy }); if (process.env.DUMP_T) (await import('fs')).writeFileSync(process.env.DUMP_T + it + '.json', JSON.stringify({ pitch, kx, ky, w, fillet, cells, sx, sy, c })); continue; }

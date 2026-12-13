@@ -613,37 +613,59 @@ export function build_loop(params, opts = {}) {
 // the mesh joins point i of the base with point i of the top by straight lines.
 // top: {sx, sy, c: [cx, cy]}. Result: build_loop result + poly_top.
 export function build_loop_taper(params, opts, top) {
-  const a = build_loop(params, { ...opts, raw: true });
-  const b = build_loop({ ...params, kx: (params.kx || 1) * top.sx, ky: (params.ky || 1) * top.sy }, { ...opts, raw: true });
-  const res = { ...a, errors: [...new Set([...a.errors, ...b.errors])] };
-  if (res.errors.length || a.loops !== 1 || b.loops !== 1) return res;
-  if (a.poly.length !== b.poly.length) { res.errors.push('taper_mismatch'); return res; }
-  let A = a.poly, B = b.poly;
-  // drop a point if it repeats the previous one in either layer
-  const pair_filter = (A, B, eps) => {
-    const n = A.length, keep = [];
+  // N + 1 layers from base (f = 0) to top (f = 1), each built as its own stretched grid: slit
+  // width and neck stay true at each layer. (Only base and top, with straight lines between them,
+  // let a slit close in the middle: the arc ends move along the lanes by different amounts.)
+  const N = opts.taper_layers || 6, fr = [];
+  for (let k = 0; k <= N; k++) fr.push(k / N);
+  const raws = fr.map((f) => build_loop({ ...params, kx: (params.kx || 1) * (1 + (top.sx - 1) * f), ky: (params.ky || 1) * (1 + (top.sy - 1) * f) }, { ...opts, raw: true }));
+  const a = raws[0];
+  const res = { ...a, errors: [...new Set(raws.flatMap((r) => r.errors))] };
+  if (res.errors.length || raws.some((r) => r.loops !== 1)) return res;
+  if (raws.some((r) => r.poly.length !== a.poly.length)) { res.errors.push('taper_mismatch'); return res; }
+  let L = raws.map((r) => r.poly);
+  // drop a point if it repeats the previous one in any layer
+  const multi_filter = (L, eps) => {
+    const n = L[0].length, keep = [];
     for (let i = 0; i < n; i++) {
       const j = (i + n - 1) % n;
-      if (Math.hypot(A[i][0] - A[j][0], A[i][1] - A[j][1]) > eps && Math.hypot(B[i][0] - B[j][0], B[i][1] - B[j][1]) > eps) keep.push(i);
+      if (L.every((P) => Math.hypot(P[i][0] - P[j][0], P[i][1] - P[j][1]) > eps)) keep.push(i);
     }
-    return [keep.map((i) => A[i]), keep.map((i) => B[i])];
+    return L.map((P) => keep.map((i) => P[i]));
   };
-  [A, B] = pair_filter(A, B, 1e-7);
+  const shift = (P, f) => P.map((p) => [p[0] + top.c[0] * f, p[1] + top.c[1] * f]);
+  L = multi_filter(L, 1e-7);
   res.corner_r = [];
   if (a.allow) {
-    // the same corners get arcs in both layers: smaller radius of the two, more segments of the two
-    const ra = fillet_radii(A, opts.fillet, a.allow, a.neck, a.gap), rb = fillet_radii(B, opts.fillet, b.allow, b.neck, b.gap);
-    const rr = new Float64Array(A.length), segs = new Int32Array(A.length);
-    for (let i = 0; i < A.length; i++) {
-      rr[i] = Math.min(ra[i], rb[i]);
-      if (rr[i] > 0) segs[i] = Math.max(arc_segs(corner(A, i).turn), arc_segs(corner(B, i).turn));
+    // the same corners get arcs in all layers: smallest radius, most segments
+    const rl = L.map((P, k) => fillet_radii(P, opts.fillet, raws[k].allow, raws[k].neck, raws[k].gap));
+    const n = L[0].length, rr = new Float64Array(n), segs = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      rr[i] = Math.min(...rl.map((r) => r[i]));
+      if (rr[i] > 0) segs[i] = Math.max(...L.map((P) => arc_segs(corner(P, i).turn)));
     }
-    rr.convex = ra.convex;
-    res.corner_r = a.floor_log(A, rr);
-    [A, B] = pair_filter(fillet_apply(A, rr, segs), fillet_apply(B, rr, segs), 1e-3);
+    rr.convex = rl[0].convex;
+    // each layer, and the straight lines between them, must stay a simple loop: with large arcs
+    // at sharp corners they may not. Then halve the arcs (at most 4 times), else no arcs.
+    const layers_ok = (F) => F.every((P, k) => {
+      const Q = shift(P, fr[k]);
+      if (self_intersections(Q).length) return false;
+      if (k === 0) return true;
+      const R = shift(F[k - 1], fr[k - 1]);
+      return !self_intersections(Q.map((q, i) => [(q[0] + R[i][0]) / 2, (q[1] + R[i][1]) / 2])).length;
+    });
+    let F;
+    for (let k = 0; ; k++) {
+      F = multi_filter(L.map((P) => fillet_apply(P, rr, segs)), 1e-3);
+      if (layers_ok(F) || k === 5) break;
+      for (let i = 0; i < rr.length; i++) rr[i] = k === 4 ? 0 : rr[i] / 2;
+    }
+    res.corner_r = a.floor_log(L[0], rr);
+    L = F;
   }
-  res.poly = A;
-  res.poly_top = B.map((p) => [p[0] + top.c[0], p[1] + top.c[1]]);
+  res.rings = L.map((P, k) => ({ f: fr[k], poly: shift(P, fr[k]) }));
+  res.poly = res.rings[0].poly;
+  res.poly_top = res.rings[N].poly;
   return res;
 }
 
@@ -763,6 +785,23 @@ export function pick_no_uturns(params, opts = {}) {
 // proportionally, so the map is affine for each height and all walls stay straight.
 // bbox: [x0, x1, y0, y1] at z = 0; deg: {front, back, left, right} in degrees.
 // front = -y side (bottom row in the editor), back = +y, left = -x, right = +x.
+// Largest wall slope in degrees: shift of each edge across the edge, between two layers.
+export function taper_lean(res, dz) {
+  let m = 0;
+  const rings = res.rings || [{ f: 0, poly: res.poly }, { f: 1, poly: res.poly_top || res.poly }];
+  for (let k = 1; k < rings.length; k++) {
+    const P = rings[k - 1].poly, Q = rings[k].poly, h = dz * (rings[k].f - rings[k - 1].f);
+    if (h <= 0) continue;
+    for (let i = 0, n = P.length; i < n; i++) {
+      const j = (i + 1) % n, A = P[i], B = P[j], ex = B[0] - A[0], ey = B[1] - A[1], el = Math.hypot(ex, ey);
+      if (el < 0.01) continue;
+      const dx = (Q[i][0] + Q[j][0] - A[0] - B[0]) / 2, dy = (Q[i][1] + Q[j][1] - A[1] - B[1]) / 2;
+      m = Math.max(m, Math.atan(Math.abs(dx * ey - dy * ex) / el / h));
+    }
+  }
+  return (m * 180) / Math.PI;
+}
+
 export function make_taper(bbox, deg) {
   const [x0, x1, y0, y1] = bbox, W = x1 - x0, D = y1 - y0;
   const rad = (a) => Math.tan(((a || 0) * Math.PI) / 180);

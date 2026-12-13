@@ -70,23 +70,22 @@ export function build_mesh(res, opts) {
   const outer = rings.filter((r) => signed_area(r) > 0).map((r) => round_ring(r, res.corner_r));
   const holes = rings.filter((r) => signed_area(r) < 0).map((r) => round_ring(r, res.corner_r));
   if (outer.length !== 1) throw new Error('Outline must be one piece');
-  let loop = res.poly.slice(), loop_top = (res.poly_top || res.poly).slice();
-  if (signed_area(loop) < 0) { loop.reverse(); loop_top.reverse(); }
+  // layers of the loop: base and top, or more (tapered walls: res.rings, f from 0 to 1)
+  let fr = res.rings ? res.rings.map((r) => r.f) : [0, 1];
+  let lay = res.rings ? res.rings.map((r) => r.poly.slice()) : [res.poly.slice(), (res.poly_top || res.poly).slice()];
+  if (signed_area(lay[0]) < 0) lay.forEach((P) => P.reverse());
   if (res.poly_top) {
-    // tapered walls: split long edges (same fractions at base and top). The twist of a wall
+    // tapered walls: split long edges (same fractions in all layers). The twist of a wall
     // quad grows with the edge length; short edges keep the triangles close to the ideal wall.
-    const a = [], b = [];
-    for (let i = 0, n = loop.length; i < n; i++) {
-      const j = (i + 1) % n, p = loop[i], q = loop[j], P = loop_top[i], Q = loop_top[j];
-      const m = Math.max(1, Math.ceil(Math.max(Math.hypot(q[0] - p[0], q[1] - p[1]), Math.hypot(Q[0] - P[0], Q[1] - P[1])) / 1.0));
-      for (let k = 0; k < m; k++) {
-        const f = k / m;
-        a.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
-        b.push([P[0] + (Q[0] - P[0]) * f, P[1] + (Q[1] - P[1]) * f]);
-      }
+    const out = lay.map(() => []);
+    for (let i = 0, n = lay[0].length; i < n; i++) {
+      const j = (i + 1) % n;
+      const m = Math.max(1, Math.ceil(Math.max(...lay.map((P) => Math.hypot(P[j][0] - P[i][0], P[j][1] - P[i][1]))) / 1.0));
+      for (let k = 0; k < m; k++) lay.forEach((P, l) => out[l].push([P[i][0] + (P[j][0] - P[i][0]) * (k / m), P[i][1] + (P[j][1] - P[i][1]) * (k / m)]));
     }
-    loop = a; loop_top = b;
+    lay = out;
   }
+  const loop = lay[0], loop_top = lay[lay.length - 1];
 
   // vertex rings (tapered walls: the loop at the top differs from the loop at the base)
   const o0 = add_ring(outer[0], 0), o1 = add_ring(outer[0], base);
@@ -110,17 +109,17 @@ export function build_mesh(res, opts) {
   // directions, so with the same rule for both its width changes by d/2 (a real print: 0.127 mm
   // slit closed at mid band). So: (1) split long edges (above), (2) take the diagonal that moves
   // the cut into the solid (slits get wider, not narrower), (3) add rings until d/4 < 0.002 mm.
-  let bands = 1;
-  if (res.poly_top) {
+  // rings until d/4 < 2 µm between two layers
+  const bands_for = (P, Q) => {
     let tw = 0;
-    for (let i = 0, n = loop.length; i < n; i++) {
-      const j = (i + 1) % n, ex = loop[j][0] - loop[i][0], ey = loop[j][1] - loop[i][1], el = Math.hypot(ex, ey);
+    for (let i = 0, n = P.length; i < n; i++) {
+      const j = (i + 1) % n, ex = P[j][0] - P[i][0], ey = P[j][1] - P[i][1], el = Math.hypot(ex, ey);
       if (el < 1e-9) continue;
-      const dx = loop_top[j][0] - loop_top[i][0] - ex, dy = loop_top[j][1] - loop_top[i][1] - ey;
+      const dx = Q[j][0] - Q[i][0] - ex, dy = Q[j][1] - Q[i][1] - ey;
       tw = Math.max(tw, Math.abs(dx * ey - dy * ex) / el);
     }
-    bands = Math.min(100, Math.max(1, Math.ceil(tw / 4 / 0.002)));
-  }
+    return Math.min(100, Math.max(1, Math.ceil(tw / 4 / 0.002)));
+  };
   // wall band between two rings: diagonal into the solid (solid is left of i -> j on a CCW loop)
   const band = (lo, hi, plo, phi) => {
     const n = plo.length;
@@ -133,14 +132,19 @@ export function build_mesh(res, opts) {
       else tri.push(lo + i, lo + j, hi + i, lo + j, hi + j, hi + i);
     }
   };
-  const ring_at = (f) => loop.map((p, i) => [p[0] + (loop_top[i][0] - p[0]) * f, p[1] + (loop_top[i][1] - p[1]) * f]);
-  let lo_ring = l0, lo_pts = loop;
-  for (let k = 1; k <= bands; k++) {
-    const f = k / bands, pts = k === bands ? loop_top : ring_at(f);
-    const hi_ring = k === bands ? l1 : add_ring(pts, base + (height - base) * f);
-    band(lo_ring, hi_ring, lo_pts, pts);
-    lo_ring = hi_ring; lo_pts = pts;
+  let lo_ring = l0;
+  for (let l = 1; l < lay.length; l++) {
+    const P = lay[l - 1], Q = lay[l], nb = res.poly_top ? bands_for(P, Q) : 1;
+    let lo_pts = P;
+    for (let k = 1; k <= nb; k++) {
+      const g = k / nb, pts = k === nb ? Q : P.map((p, i) => [p[0] + (Q[i][0] - p[0]) * g, p[1] + (Q[i][1] - p[1]) * g]);
+      const z = base + (height - base) * (fr[l - 1] + (fr[l] - fr[l - 1]) * g);
+      const hi_ring = l === lay.length - 1 && k === nb ? l1 : add_ring(pts, z);
+      band(lo_ring, hi_ring, lo_pts, pts);
+      lo_ring = hi_ring; lo_pts = pts;
+    }
   }
+
 
   // cap: polygon with holes; ring_ids = list of [start index, count, pts]
   const cap = (rings_in, up) => {

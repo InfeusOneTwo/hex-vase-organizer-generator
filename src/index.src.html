@@ -364,15 +364,7 @@ function compute() {
   R = TP && !TP.bad ? build_loop_taper(lp, lo, TP) : build_loop(lp, lo);
   errs.push(...(R.errors || []).map((e) => t('e_' + e)));
   if (R.poly_top) {
-    // largest slope of a wall: shift of the edge between base and top, across the edge
-    let m = 0;
-    for (let i = 0, n = R.poly.length; i < n; i++) {
-      const j = (i + 1) % n, A = R.poly[i], B = R.poly[j], ex = B[0] - A[0], ey = B[1] - A[1], el = Math.hypot(ex, ey);
-      if (el < 0.01) continue;
-      const dx = (R.poly_top[i][0] + R.poly_top[j][0] - A[0] - B[0]) / 2, dy = (R.poly_top[i][1] + R.poly_top[j][1] - A[1] - B[1]) / 2;
-      m = Math.max(m, Math.abs(dx * ey - dy * ex) / el);
-    }
-    TP.lean = (Math.atan(m / TP.dz) * 180) / Math.PI;
+    TP.lean = taper_lean(R, TP.dz);
     if (TP.lean > 25 + 1e-6) errs.push(t('e_taper_max'));
     else if (TP.lean > 15 + 1e-6) warns.push(t('w_taper'));
   }
@@ -389,9 +381,14 @@ function compute() {
     P = { paths: out.map((p) => p.map((q) => [q.X / K, q.Y / K])), outers };
     if (outers !== 1 && !errs.length) errs.push(t('e_perim')(outers));
     // tapered walls: check the layers between base and top too
-    if (R.poly_top && !errs.length) for (let k = 1; k <= 8; k++) {
-      const f = k / 8, n = slicer_loops(window.ClipperLib, R.poly.map((q, i) => [q[0] + (R.poly_top[i][0] - q[0]) * f, q[1] + (R.poly_top[i][1] - q[1]) * f]), S.line);
-      if (n !== 1) { errs.push(t('e_perim')(n)); P.outers = n; break; }
+    // (each layer that the core built, and the middle between two of them)
+    if (R.rings && !errs.length) for (let k = 1; k < R.rings.length; k++) {
+      const A = R.rings[k - 1].poly, B = R.rings[k].poly;
+      for (const L of [A.map((q, i) => [(q[0] + B[i][0]) / 2, (q[1] + B[i][1]) / 2]), B]) {
+        const n = slicer_loops(window.ClipperLib, L, S.line);
+        if (n !== 1) { errs.push(t('e_perim')(n)); P.outers = n; break; }
+      }
+      if (errs.length) break;
     }
   }
   M = null;
