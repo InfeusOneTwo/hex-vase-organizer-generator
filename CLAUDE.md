@@ -64,6 +64,10 @@ Live app: GitHub Pages of this repository (`index.html` at the root).
    sharp angle (< 120°) keeps more solid: `neck · (1 + 1/sin(a/2)) / (1 + 2/√3)`.
    Strips of constant width (ribs of hollow cells): the convex corner and the reflex corner opposite
    it get concentric arcs (R and R − width), so a thin rib takes the full radius.
+   Bent slits (two slits that meet at 120° in a junction): the reflex corner across the slit from a
+   rounded convex corner gets R + gap, concentric, else the slit widens to a wedge at the bend.
+   Its arc is a polygon outside the circle (`radii.circ`): an inscribed polygon would narrow the
+   slit between its points (at R = 5 mm below the 0.098 mm closing limit).
    Which corners: convex – inside, and at the outline only the outer corners of the organizer
    (slit mouths and rib ends there stay sharp, else the outer wall gets a notch). Reflex – free if
    the arc lies over the floor (slit, hollow cell); outside the floor only at an outline vertex
