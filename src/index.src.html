@@ -114,7 +114,8 @@ svg .path.bad{stroke:var(--bad)}
 .status ul{margin:6px 0 0;padding-left:18px;font-size:14px}
 fieldset{border:0;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px}
 legend{font-weight:800;font-size:15px;margin-bottom:8px;padding:0}
-.f{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mute)}
+/* inputs in one row stay on one line when a label wraps */
+.f{display:flex;flex-direction:column;justify-content:flex-end;gap:3px;font-size:13px;color:var(--mute)}
 .f input{font-size:16px;min-height:42px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;width:100%}
 .f input:disabled{opacity:.6}
 .bx[hidden],.tpa[hidden],.tps[hidden],.tpb[hidden],.seg button[hidden]{display:none}
